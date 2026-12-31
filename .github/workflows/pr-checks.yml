@@ -19,55 +19,14 @@ env:
 permissions:
   contents: read
 
+# The checks start side by side and none waits for another: each installs the dependencies itself from
+# the npm cache of setup-node, in a few seconds, where a Setup job to wait for held every check back.
+# The Quality Gate at the end needs them all, so a red one still blocks the merge.
 jobs:
-  # Job 1: Setup dependencies and cache for all subsequent jobs
-  setup:
-    name: 📦 Dependencies & Setup
-    runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
-    outputs:
-      cache-hit: ${{ steps.cache-deps.outputs.cache-hit }}
-      node-version: ${{ env.NODE_VERSION }}
-    steps:
-      - name: 🛎️ Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # Fetch full history for better caching and analysis
-          fetch-depth: 0
-
-      - name: 🟢 Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: "npm"
-
-      - name: 📦 Cache Dependencies
-        id: cache-deps
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: 🔧 Install Dependencies
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit
-
-      - name: 🔍 Verify Installation
-        run: |
-          npm ls --depth=0
-          node --version
-          npm --version
-
-  # Job 2: Type checking
+  # Job 1: Type checking
   type-check:
     name: "📘 TypeScript Type Checking"
     runs-on: ubuntu-latest
-    needs: setup
     if: github.event.pull_request.draft == false
     steps:
       - name: "🛎️ Checkout Repository"
@@ -78,19 +37,10 @@ jobs:
       - name: "🟢 Setup Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: "📦 Restore Dependencies"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: "🔧 Install Dependencies"
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: "📘 TypeScript Type Check"
@@ -115,11 +65,10 @@ jobs:
             console.log(JSON.stringify(strictOptions, null, 2));
           "
 
-  # Job 3: Linting with zero tolerance policy
+  # Job 2: Linting with zero tolerance policy
   lint:
     name: 🧹 Code Quality & Linting
     runs-on: ubuntu-latest
-    needs: [setup, type-check]
     if: github.event.pull_request.draft == false
     steps:
       - name: 🛎️ Checkout Repository
@@ -130,19 +79,10 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: 🧹 Run Biome lint (MANDATORY - ZERO TOLERANCE)
@@ -159,11 +99,10 @@ jobs:
           echo "📋 Biome Summary:"
           npx @biomejs/biome check --formatter-enabled=false --max-diagnostics=2000 . || echo "⚠️ Linting issues found above"
 
-  # Job 4: Comprehensive testing with coverage
+  # Job 3: Comprehensive testing with coverage
   test:
     name: 🧪 Test Suite & Coverage
     runs-on: ubuntu-latest
-    needs: [setup, type-check]
     if: github.event.pull_request.draft == false
     strategy:
       matrix:
@@ -181,16 +120,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       # Vitest runs once per Node version: on 22.x the coverage run is the test run (a failing test
@@ -245,11 +175,10 @@ jobs:
             jq '.total' coverage/coverage-summary.json
           fi
 
-  # Job 5: Build verification for both dev and production
+  # Job 4: Build verification for both dev and production
   build:
     name: 🏗️ Build Verification
     runs-on: ubuntu-latest
-    needs: [setup, type-check, lint, test]
     if: github.event.pull_request.draft == false
     steps:
       - name: 🛎️ Checkout Repository
@@ -260,19 +189,10 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: 📋 Cache Build Assets
@@ -324,22 +244,23 @@ jobs:
           echo "📦 Extension package size:"
           ls -lh *.zip 2>/dev/null || echo "No zip files found"
 
-  # Job 6: End-to-end regression suite with Playwright, split in three shards that
-  # run side by side. Each shard runs a third of the tests (--shard=i/3, balanced by
-  # test count since the config is fullyParallel) and uploads its blob report; the
+  # Job 5: End-to-end regression suite with Playwright, split in shards that run side
+  # by side. The matrix is the one place that sets how many: the job's name and --shard
+  # read its size from strategy.job-total. Each shard runs an equal part of the tests
+  # (balanced by test count since the config is fullyParallel) and uploads its blob report; the
   # e2e job below merges them into one HTML report and is the result the Quality
   # Gate reads. fail-fast is off so one red shard still lets the others finish and
-  # report every failure of the run. The shards need only Setup, so they start as soon
-  # as the dependencies are cached, beside type check, lint and the unit tests.
+  # report every failure of the run. 4 workers already keep the runner's 4 cores busy, so
+  # a suite that grows too slow needs more shards, not more workers. GitHub runs 20 jobs at
+  # once for the whole account (Free plan): with the other checks, 10 shards stay under it.
   e2e-shard:
-    name: 🎯 E2E Shard ${{ matrix.shard }}/3
+    name: 🎯 E2E Shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    needs: setup
     if: github.event.pull_request.draft == false
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - name: 🛎️ Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,19 +270,10 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: 📥 Cache Playwright Browsers
@@ -382,10 +294,11 @@ jobs:
       # The blob reporter writes blob-report/report-<shard>.zip, with the
       # screenshots, videos and traces of the failed tests, for the merge below.
       - name: 🧪 Run Playwright E2E Shard
-        run: npm run test:e2e -- --shard="${SHARD}/3" --reporter=list,blob
+        run: npm run test:e2e -- --shard="${SHARD}/${SHARD_TOTAL}" --reporter=list,blob
         env:
           CI: true
           SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
 
       - name: 📤 Upload Blob Report
         if: ${{ !cancelled() }}
@@ -407,14 +320,14 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Job 6b: one result for the three shards. Merges their blob reports into one HTML
+  # Job 5b: one result for the shards. Merges their blob reports into one HTML
   # report, and fails unless every shard passed. It keeps the e2e id and name, so the
   # Quality Gate and its PR comment read it as before. Skipped when the shards were
-  # (Setup failed, or a draft), which the Quality Gate counts as a failure.
+  # (a draft), which the Quality Gate counts as a failure.
   e2e:
     name: 🎯 End-to-End Tests
     runs-on: ubuntu-latest
-    needs: [setup, e2e-shard]
+    needs: e2e-shard
     if: ${{ !cancelled() && github.event.pull_request.draft == false && needs.e2e-shard.result != 'skipped' }}
     steps:
       - name: 🛎️ Checkout Repository
@@ -425,19 +338,10 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: 📥 Download Blob Reports
@@ -468,11 +372,10 @@ jobs:
         env:
           SHARDS_RESULT: ${{ needs.e2e-shard.result }}
 
-  # Job 7: Security and dependency scanning
+  # Job 6: Security and dependency scanning
   security:
     name: 🔒 Security & Dependencies
     runs-on: ubuntu-latest
-    needs: setup
     if: github.event.pull_request.draft == false
     steps:
       - name: 🛎️ Checkout Repository
@@ -483,19 +386,10 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.setup.outputs.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: 📦 Restore Dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-
       - name: 🔧 Install Dependencies
-        if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
       - name: 🔒 Security Audit
@@ -536,11 +430,11 @@ jobs:
 
           echo "✅ Manifest validation passed"
 
-  # Job 8: Workflow lint. zizmor audits every file of .github/workflows for the
+  # Job 7: Workflow lint. zizmor audits every file of .github/workflows for the
   # mistakes reviews kept finding there: a ${{ }} expression inside a run: script,
   # an action not pinned to a commit, a job with more permissions than it uses, a
-  # cache read in a release workflow. It needs no dependencies, so it does not
-  # wait for Setup. A finding kept on purpose carries "# zizmor: ignore[rule]" and
+  # cache read in a release workflow. It needs no dependencies.
+  # A finding kept on purpose carries "# zizmor: ignore[rule]" and
   # a one-line reason. Locally: uvx zizmor .github/workflows
   workflow-lint:
     name: 🌈 Workflow Lint
@@ -564,11 +458,11 @@ jobs:
           # Each finding is an annotation on its line in the pull request
           annotations: true
 
-  # Job 9: Final quality gate summary
+  # Job 8: Final quality gate summary
   quality-gate:
     name: ✅ Quality Gate Summary
     runs-on: ubuntu-latest
-    needs: [setup, type-check, lint, test, build, e2e, security, workflow-lint]
+    needs: [type-check, lint, test, build, e2e, security, workflow-lint]
     # Run even if jobs are cancelled or fail, but not for draft PRs
     if: always() && github.event.pull_request.draft == false
     # Posts, and deletes its previous, results comment on the PR
@@ -582,7 +476,6 @@ jobs:
           echo "=================================="
 
           # Check each job status
-          setup_status="${{ needs.setup.result }}"
           type_check_status="${{ needs.type-check.result }}"
           lint_status="${{ needs.lint.result }}"
           test_status="${{ needs.test.result }}"
@@ -591,7 +484,6 @@ jobs:
           security_status="${{ needs.security.result }}"
           workflow_lint_status="${{ needs.workflow-lint.result }}"
 
-          echo "📦 Dependencies & Setup: $setup_status"
           echo "📘 TypeScript Type Checking: $type_check_status"
           echo "🧹 Code Quality & Linting: $lint_status"
           echo "🧪 Test Suite & Coverage: $test_status"
@@ -601,11 +493,11 @@ jobs:
           echo "🌈 Workflow Lint: $workflow_lint_status"
 
           # This job is the required check of main. GitHub counts a skipped
-          # required check as passing, and every job is skipped once Setup
-          # fails, so only "success" passes here: skipped and cancelled fail.
+          # required check as passing, so only "success" passes here: skipped
+          # and cancelled fail.
           # A run cancelled by a newer push fails on a commit that is no
           # longer the head of the PR, so it blocks nothing.
-          if [[ "$setup_status" == "success" && "$type_check_status" == "success" && "$lint_status" == "success" && "$test_status" == "success" && "$build_status" == "success" && "$e2e_status" == "success" && "$security_status" == "success" && "$workflow_lint_status" == "success" ]]; then
+          if [[ "$type_check_status" == "success" && "$lint_status" == "success" && "$test_status" == "success" && "$build_status" == "success" && "$e2e_status" == "success" && "$security_status" == "success" && "$workflow_lint_status" == "success" ]]; then
             echo ""
             echo "🎉 ✅ ALL QUALITY GATES PASSED!"
             echo "🚀 This PR meets all mandatory requirements and is ready for review."
@@ -624,7 +516,6 @@ jobs:
         with:
           script: |
             const results = {
-              setup: "${{ needs.setup.result }}",
               typeCheck: "${{ needs.type-check.result }}",
               lint: "${{ needs.lint.result }}",
               test: "${{ needs.test.result }}",
@@ -708,7 +599,6 @@ jobs:
 
             | Check | Status |
             |-------|---------|
-            | 📦 Dependencies & Setup | ${getStatusIcon(results.setup)} ${results.setup} |
             | 📘 TypeScript Type Checking | ${getStatusIcon(results.typeCheck)} ${results.typeCheck} |
             | 🧹 Code Quality & Linting | ${getStatusIcon(results.lint)} ${results.lint} |
             | 🧪 Test Suite & Coverage | ${getStatusIcon(results.test)} ${results.test} |

@@ -25,32 +25,30 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 **Job graph** (job names as GitHub shows them):
 
 ```text
-📦 Dependencies & Setup (setup)
-├── 📘 TypeScript Type Checking (type-check)          npm run typecheck
-│   ├── 🧹 Code Quality & Linting (lint)              npm run lint
-│   └── 🧪 Test Suite & Coverage (test)               Node 22.x: npm run test:coverage
-│       │                                             Node 24.x: npm test
-│       └── after type-check, lint and test:
-│           └── 🏗️ Build Verification (build)         npm run build, npm run package
-├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
-│   │                                                 side (~5 min each), each uploads its
-│   │                                                 blob report; needs only Setup, so they
-│   │                                                 run beside type check, lint and the
-│   │                                                 unit tests
-│   └── 🎯 End-to-End Tests (e2e)                     merges the 3 blob reports into one HTML
-│                                                     report (playwright-report artifact), fails
-│                                                     unless every shard passed
-└── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,
+📘 TypeScript Type Checking (type-check)              npm run typecheck
+🧹 Code Quality & Linting (lint)                      npm run lint
+🧪 Test Suite & Coverage (test)                       Node 22.x: npm run test:coverage
+                                                      Node 24.x: npm test
+🏗️ Build Verification (build)                         npm run build, npm run package
+🎯 E2E Shard 1/10 to 10/10 (e2e-shard)                npm run test:e2e -- --shard=i/10, side by
+│                                                     side (~5 min each), each uploads its
+│                                                     blob report
+└── 🎯 End-to-End Tests (e2e)                         merges the blob reports into one HTML
+                                                      report (playwright-report artifact), fails
+                                                      unless every shard passed
+🔒 Security & Dependencies (security)                 node scripts/audit.mjs (npm audit,
                                                       moderate, minus waivers),
                                                       dependency review, manifest check
-🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; needs
-                                                      no Setup, fails on any finding
+🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; fails
+                                                      on any finding
 ✅ Quality Gate Summary (quality-gate)                needs every job above but the
                                                       shards, always runs,
                                                       comments the results on the PR
 ```
 
-The Quality Gate passes only when every one of the eight jobs ends in `success`. A job that is skipped (every job but Workflow Lint is skipped once Setup fails) or cancelled fails the gate. A run cancelled by a newer push fails on a commit that is no longer the head of the PR, so it blocks nothing.
+The jobs start side by side, each installing the dependencies itself from the npm cache; only End-to-End Tests and the Quality Gate wait for others. To add or remove a shard, change the `shard` list of the `e2e-shard` matrix: the job names and `--shard` follow it. GitHub runs 20 jobs at once for the whole account (Free plan), so several pull requests pushed together wait for each other.
+
+The Quality Gate passes only when every one of the seven jobs it needs ends in `success`. A job that is skipped or cancelled fails the gate. A run cancelled by a newer push fails on a commit that is no longer the head of the PR, so it blocks nothing.
 
 **Security audit.** `node scripts/audit.mjs` runs `npm audit` and fails on any advisory of moderate severity or higher, in the Security & Dependencies job, in `main-deploy.yml` and in `release.yml`. `npm audit` cannot waive one advisory, so an advisory with no patched release would fail every run until upstream ships a fix. The script's `WAIVERS` list names such an advisory, the reason its risk is accepted, and an expiry date; past that date the waiver fails the audit, so the advisory gets looked at again. A waiver marked `devOnly` applies only while `package-lock.json` marks every installation of the vulnerable package `dev`; once a runtime dependency brings the package in, the advisory blocks again.
 
@@ -145,7 +143,7 @@ uvx zizmor .github/workflows # Workflow lint (zizmor, via uv)
 
 ### Required Repository Settings
 
-Branch protection of `main` requires **one** status check: `✅ Quality Gate Summary`. Do not add the other jobs as required checks: GitHub counts a required check whose conclusion is `skipped` as passing, so a PR whose Setup failed (which skips every other job) got through the old set of required jobs. The Quality Gate turns skipped and cancelled into a failure, so it alone holds every job of the graph above (since #479; the switch was made on 2026-11-02).
+Branch protection of `main` requires **one** status check: `✅ Quality Gate Summary`. Do not add the other jobs as required checks: GitHub counts a required check whose conclusion is `skipped` as passing, so a PR whose Setup job failed (which skipped every other job, until that job was removed) got through the old set of required jobs. The Quality Gate turns skipped and cancelled into a failure, so it alone holds every job of the graph above (since #479; the switch was made on 2026-11-02).
 
 Also on `main`: unresolved review conversations block the merge (`required_conversation_resolution`), Codex threads included; no approving review is required.
 
@@ -163,11 +161,12 @@ gh api repos/spartDev/My-Prompt-Manager/branches/main/protection \
 ## 📊 Performance Optimization
 
 **Caching Strategy**:
-- 📦 Dependencies: `~/.npm`, `node_modules`
+- 📦 Dependencies: `~/.npm` (`actions/setup-node`); `main-deploy.yml` caches `node_modules` too
 - 🏗️ Build assets: `dist/`, `.vite/`
 
 **Parallel Execution**:
-- Lint and test jobs run simultaneously
+- Every pull request check starts at once; the Playwright suite is split in shards
+- On `main`, validation and performance testing run side by side
 - Matrix builds for multiple Node.js versions
 - Independent artifact generation
 
