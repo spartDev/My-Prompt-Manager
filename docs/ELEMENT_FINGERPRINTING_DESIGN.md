@@ -78,7 +78,7 @@ Instead of relying on brittle CSS selectors, we create a **unique fingerprint** 
 9. **Parent context** (parent ID, parent `data-testid`)
 10. **Sibling context** (position among same-type siblings)
 
-A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a UUID or an e-mail address, nor a token unless it has the identifier's shape, up to 48 characters, each of its parts, between `-` or `_`, up to 24 characters and a lowercase word, words in camelCase or two to five capitals, with up to three digits after it, or a number of up to three digits (`deadbeef123` and `cafe-123` are kept; [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3), and the other attributes from an allow-list. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
+A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a UUID or an e-mail address, nor a token unless it has the identifier's shape, up to 48 characters, each of its parts, between `-` or `_`, up to 24 characters and a lowercase word, words in camelCase or two to five capitals, with up to three digits after it, or a number of up to three digits (`deadbeef123` and `cafe-123` are kept; [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3), and the other attributes from an allow-list. A new pick leaves out a label that holds an e-mail address or a card number (My-Prompt-Manager-j6ge). `meta.confidence` is worked out from the values kept, never from those left out; nothing that finds the element reads it. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
 
 ### 2. Fingerprint Structure
 
@@ -474,6 +474,34 @@ if (referenceElement) {
   again on a page changed since, 1,834 that were right found no element any more, to spare 838 that
   were wrong
 
+- **A label with an address** (My-Prompt-Manager-j6ge). A new pick leaves out a label that holds an e-mail address
+  or a card number, measured on the same generated pages with such values written in them, against the picks made
+  without the rule. A class name stays, whatever it is made of: it finds the element again. On a page unchanged
+  since the pick, none of 30,216 is lost, on a Platform or on a Custom site: pages complete when the content
+  script first looks, with no Prompts button in the toolbar at the pick. On a changed one:
+  - of 32,434 picks whose label holds an address or a card number, 881 more are right on a Platform and 538 fewer
+    (885 and 535 on a Custom site): on a page that names other people since, 467 and 17; on one that names the
+    same people, 414 and 521. The loss is on pages where several elements are told apart by their address alone;
+  - of 150,342 picks on the pages with no such value, none differs;
+  - `type` and `role` are kept as written: of 32,984 picks near one that holds an address, leaving it out gave 116
+    and lost 138 on a Platform, all on pages that name the same people; with the sensitive words, 248 and 270.
+
+  **A limit**: an element told from its neighbors by such a label alone now goes by its path alone.
+  - The pick is made on the finished page, so its path counts a notice the page adds above the composer a second
+    later. At its first look, the content script does not find that path, or finds another element there. On a
+    Platform it looks again as the page renders, but a button already by another element can stay there; on a
+    Custom site it does not, and the Prompts button stays on the text field or goes by another element. At worst,
+    with such a value in every label, on the same page rendered in parts, a Custom site loses 40 picks of 3,962,
+    a Platform 13 of 3,216.
+  - When the page also makes its ids anew at each load, a path that starts at one finds nothing: at worst again,
+    a Custom site loses 105 picks of 1,551, a Platform 93 of 1,257.
+- **The Prompts button in the toolbar** (My-Prompt-Manager-j6ge). At "Place again" it stands among the buttons, and
+  the content script takes it out before it looks for the pick: a pick does not count it, in its path nor in its
+  siblings ([ELEMENT_PICKER_IMPLEMENTATION.md](./ELEMENT_PICKER_IMPLEMENTATION.md)). Counted, as up to 2.0.1,
+  3,682 of 36,362 picks on an unchanged page did not come back to their element, such as one of four like buttons,
+  whose neighbor was taken; all do now. On a page changed since, of 145,033 picks, 11,693 more are right on a
+  Platform and 1,290 fewer. A pick stored so stays as it is until the user picks again.
+
 ### 4. No Matches
 
 **Scenario**: Element no longer exists or changed significantly
@@ -484,6 +512,12 @@ if (referenceElement) {
 3. Log warning with details
 4. Fall back to default positioning
 5. Notify user in debug mode
+
+**An element with too little to tell it**: a button with no `id`, test id, name nor label scores 20 of the 30
+points it needs (its tag, its `type`, its place), since a pick keeps no text. Its selector alone places the
+button (`main > div > button:nth-of-type(2)`): right as long as the page keeps the path to it, and wrong, or on
+the text field, once the page changes that path. Up to 2.0.1 its text gave it 13 points more. The same goes for
+an element whose only label holds an e-mail address or a card number.
 
 ### 5. Migration from Old System
 
