@@ -4,8 +4,8 @@
  * Plain TypeScript, loaded with the content script (ADR-002): it reads what the field holds
  * (so an Insertion can be undone), tells whether the user just typed `//` where it opens the
  * selector, removes those two characters, remembers where the caret is (so an Insertion goes
- * there once the selector has closed), puts the caret at the end of the field, and tells whether
- * the field takes a Prompt at all.
+ * there once the selector has closed), types at that caret the letters the selector did not open
+ * with, puts the caret at the end of the field, and tells whether the field takes a Prompt at all.
  *
  * An input field is a <textarea>, an <input>, or a contenteditable element. The text of a
  * contenteditable is read block by block: one line per paragraph, so rich content comes back as
@@ -627,6 +627,54 @@ export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint):
     selection.removeAllRanges();
     selection.addRange(range);
   }
+}
+
+/**
+ * Types `text` in the input field where its caret is, at once, as the keys the user pressed would have:
+ * the letters held while the Prompt selector opened (heldLetters.ts). Exactly as given, and before the
+ * next key. The browser's editing command writes it, so the Platform's editor hears of it as of typing.
+ *
+ * That command writes where the focus is. When the page took the focus elsewhere, the field has it for
+ * that moment, its caret at `point`, and it then goes back. A field that does not get the focus, or that
+ * refuses the command, has the text written in it, then is told, as removeByCommand does.
+ */
+export function typeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): void {
+  const document = field.ownerDocument;
+  const focused = (): boolean => field.contains(document.activeElement);
+  const before = focused() ? null : document.activeElement;
+  if (!focused()) {
+    field.focus({ preventScroll: true });
+    selectInsertionPoint(field, point);
+  }
+  // Not where a page that keeps the focus in its dialog has put it back: the text is not for that field
+  if (!(focused() && typeof document.execCommand === 'function' && document.execCommand('insertText', false, text))) {
+    writeAtCaret(field, text, point);
+  }
+  if (before instanceof HTMLElement && before !== document.body) {
+    before.focus({ preventScroll: true });
+  }
+}
+
+/** typeAtCaret without the editing command. */
+function writeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): void {
+  if (isTextControl(field)) {
+    field.setRangeText(text, field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length, 'end');
+  } else {
+    if (insertionPointOf(field) === null) {
+      selectInsertionPoint(field, point);
+    }
+    const selection = field.ownerDocument.getSelection();
+    const { focusNode: node, focusOffset: offset } = selection ?? { focusNode: null, focusOffset: 0 };
+    if (node instanceof Text) {
+      node.insertData(offset, text);
+      selection?.collapse(node, offset + text.length);
+    } else {
+      const written = field.ownerDocument.createTextNode(text);
+      selection?.getRangeAt(0).insertNode(written);
+      selection?.collapse(written, text.length);
+    }
+  }
+  field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
 }
 
 /**

@@ -49,6 +49,11 @@ export const contentScriptWorld = async (page: Page, extensionId: string) => {
       });
       return result.value === true;
     },
+    /** Runs `expression` there: what the content script finds of `chrome` can be changed for one page */
+    evaluate: async (expression: string) => {
+      const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, contextId });
+      expect(exceptionDetails, expression).toBeUndefined();
+    },
     listeners: async () => [...(await listenersOf('document')), ...(await listenersOf('window'))].sort(),
     detach: () => cdp.detach(),
   };

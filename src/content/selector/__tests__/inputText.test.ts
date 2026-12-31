@@ -21,7 +21,8 @@ import {
   takesPrompt,
   takesPromptByKind,
   textAround,
-  textBeforeCaret
+  textBeforeCaret,
+  typeAtCaret
 } from '../inputText';
 
 const editable = (html: string): HTMLDivElement => {
@@ -1431,5 +1432,80 @@ describe('the fields of a page served as XHTML', () => {
 
     expect(readInputText(field)).toBe('first\nsecond\n\nlast');
     expect(readInputText(field)).toBe(readInputText(editable(lines)));
+  });
+});
+
+describe('typeAtCaret', () => {
+  /** The browser's editing command, which the test DOM lacks: writes in the <textarea> that has the focus */
+  const editingCommand = vi.fn((_command: string, _showsUi?: boolean, text?: string): boolean => {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLTextAreaElement)) {
+      return false;
+    }
+    focused.setRangeText(text ?? '', focused.selectionStart, focused.selectionEnd, 'end');
+    return true;
+  });
+  const withEditingCommand = (): void => { document.execCommand = editingCommand; };
+  const heard = (field: HTMLElement): string[] => {
+    const types: string[] = [];
+    field.addEventListener('input', (event) => { types.push((event as InputEvent).inputType); });
+    return types;
+  };
+
+  beforeEach(() => { editingCommand.mockClear(); });
+  afterEach(() => { delete (document as Partial<Document>).execCommand; });
+
+  it('types with the editing command where the caret of the focused field is, whatever the point says', () => {
+    withEditingCommand();
+    const field = textarea('Hi  there', 3);
+    field.focus();
+
+    typeAtCaret(field, ' a  b ', { start: 0, end: 0 });
+
+    expect(field.value).toBe('Hi  a  b  there');
+    expect(editingCommand).toHaveBeenCalledExactlyOnceWith('insertText', false, ' a  b ');
+  });
+
+  it('gives a field that lost the focus the text at the point, and the focus back to what had it', () => {
+    withEditingCommand();
+    const field = textarea('Hi  there', 0);
+    const dialog = document.body.appendChild(document.createElement('input'));
+    dialog.focus();
+
+    typeAtCaret(field, 'you', { start: 3, end: 3 });
+
+    expect([field.value, dialog.value]).toEqual(['Hi you there', '']);
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it('writes in the field, not in the dialog that keeps the focus, and tells the page', () => {
+    withEditingCommand();
+    const field = textarea('Hi ');
+    const dialog = document.body.appendChild(document.createElement('textarea'));
+    dialog.focus();
+    field.addEventListener('focus', () => { dialog.focus(); });
+    const types = heard(field);
+
+    typeAtCaret(field, 'you', { start: 3, end: 3 });
+
+    expect([field.value, dialog.value, types]).toEqual(['Hi you', '', ['insertText']]);
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it.each([
+    ['in its text', '<p>Hi there</p>', (field: HTMLElement) => [field.querySelector('p')?.firstChild, 3] as const, '<p>Hi youthere</p>'],
+    ['in an empty paragraph', '<p><br></p>', (field: HTMLElement) => [field.querySelector('p'), 0] as const, '<p>you<br></p>'],
+  ])('without the editing command, writes in an editable element %s, the caret after it', (_where, html, caretOf, expected) => {
+    const field = editable(html);
+    field.tabIndex = 0;
+    field.focus();
+    const [node, offset] = caretOf(field);
+    document.getSelection()?.collapse(node ?? null, offset);
+    const types = heard(field);
+
+    typeAtCaret(field, 'you', insertionPointOf(field));
+
+    expect([field.innerHTML, types]).toEqual([expected, ['insertText']]);
+    expect(textBeforeCaret(field)?.endsWith('you')).toBe(true);
   });
 });

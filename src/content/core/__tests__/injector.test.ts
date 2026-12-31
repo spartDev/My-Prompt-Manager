@@ -430,6 +430,13 @@ describe('PromptLibraryInjector', () => {
         };
         return { open, typeSlashes };
       };
+      /** Something the user does in `field`. Returns whether the field takes it */
+      const asUser = (field: HTMLElement, event: Event): boolean => {
+        Object.defineProperty(event, 'isTrusted', { value: true });
+        return field.dispatchEvent(event);
+      };
+      const pressAsUser = (field: HTMLElement, key: string, how: KeyboardEventInit = {}): boolean =>
+        asUser(field, new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...how }));
       // The injector reads the // on a timer of its own, set when the key is heard; a timer set
       // after the key runs after that one
       const handled = () => new Promise(resolve => window.setTimeout(resolve, 0));
@@ -719,43 +726,245 @@ describe('PromptLibraryInjector', () => {
         expect(mockTextarea.value).toBe('Draft //');
       });
 
-      it('drops the opening when the user goes on typing in the field while the selector loads', async () => {
-        const { open, typeSlashes } = await listen();
-        typeSlashes(mockTextarea);
-        await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
-        // The first opening resolved at once; this one is still loading
-        open.mockReturnValue(new Promise(() => { /* still loading */ }));
-        typeSlashes(mockTextarea);
-        await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); });
-        selector().close.mockClear();
-
-        // Shift alone is not typing; a letter is
-        const press = (key: string) => {
-          const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true });
-          Object.defineProperty(event, 'isTrusted', { value: true });
-          mockTextarea.dispatchEvent(event);
+      describe('and letters while the selector loads', () => {
+        /** What the browser's editing command wrote in the field: the test DOM has none */
+        const written = vi.fn();
+        /** A // typed, its selector loading until `opened` is called; `take` is what it calls once it shows */
+        const typeOver = async () => {
+          const { open, typeSlashes } = await listen();
+          let opened: () => void = () => { /* set below */ };
+          open.mockReturnValue(new Promise<void>((resolve) => { opened = resolve; }));
+          mockTextarea.focus();
+          typeSlashes(mockTextarea);
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+          selector().close.mockClear();
+          written.mockClear();
+          return { take: open.mock.calls[0][3] as () => string, opened, open, typeSlashes };
         };
-        press('Shift');
+
+        beforeEach(() => {
+          document.execCommand = (command, _showsUi, text) => {
+            written(command, text);
+            return command === 'insertText';
+          };
+        });
+        afterEach(() => {
+          delete (document as Partial<Document>).execCommand;
+        });
+
+        it('holds them out of the field: they are its search, and an Enter after them sends nothing', async () => {
+          const { take, opened } = await typeOver();
+          const toPage = vi.fn();
+          mockTextarea.addEventListener('keydown', toPage);
+          mockTextarea.addEventListener('keyup', toPage);
+          // The slash goes up: that is no other key
+          expect(asUser(mockTextarea, new KeyboardEvent('keyup', { key: '/', code: 'Slash', bubbles: true, composed: true }))).toBe(true);
+          expect(toPage).toHaveBeenCalledOnce();
+          toPage.mockClear();
+
+          expect(['s', 'u', 'M', ' ', '/', 'é', 'Enter'].map((key) => pressAsUser(mockTextarea, key, { code: key }))).toEqual(Array(7).fill(false));
+          asUser(mockTextarea, new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, composed: true, cancelable: true }));
+          expect(toPage).not.toHaveBeenCalled();
+          expect(selector().close).not.toHaveBeenCalled();
+          // Taken by the selector that shows, the field has none of them
+          expect(take()).toBe('suM /é');
+          opened();
+          await handled();
+          expect(written).not.toHaveBeenCalled();
+        });
+
+        const elsewhere = document.createElement('input');
+        it.each<[string, () => unknown]>([
+          ['another key', () => pressAsUser(mockTextarea, 'ArrowLeft')],
+          ['a shortcut', () => pressAsUser(mockTextarea, 'v', { metaKey: true })],
+          ['a character typed with Alt', () => pressAsUser(mockTextarea, 'œ', { altKey: true })],
+          ['a line break', () => pressAsUser(mockTextarea, 'Enter', { shiftKey: true })],
+          ['the first key of a word an input method composes', () => pressAsUser(mockTextarea, 'k', { keyCode: 229 })],
+          ['a composed word', () => asUser(mockTextarea, new Event('compositionstart', { bubbles: true, composed: true }))],
+          ['a paste', () => asUser(mockTextarea, new Event('paste', { bubbles: true, composed: true }))],
+          ['a drop', () => asUser(mockTextarea, new Event('drop', { bubbles: true, composed: true }))],
+          ['a click elsewhere', () => {
+            document.body.append(elsewhere);
+            asUser(elsewhere, new Event('pointerdown', { bubbles: true, composed: true }));
+            elsewhere.remove();
+          }],
+          ['the site turned off', () => { injector.cleanup(); }],
+        ])('gives them to the field on %s, before it has its effect', async (_what, goOn) => {
+          const { opened } = await typeOver();
+          pressAsUser(mockTextarea, 'h');
+          pressAsUser(mockTextarea, 'i');
+          expect(written).not.toHaveBeenCalled();
+          // Below the injector's own listener: the page and the browser come after it
+          const seen: unknown[] = [];
+          const page = () => { seen.push(written.mock.calls.length); };
+          for (const type of ['keydown', 'compositionstart', 'paste', 'drop', 'pointerdown']) {
+            document.body.addEventListener(type, page, { capture: true, once: true });
+          }
+
+          await goOn();
+
+          expect(written.mock.calls).toEqual([['insertText', 'hi']]);
+          expect(seen.every((before) => before === 1)).toBe(true);
+          // Once, whatever the opening then does; and from then on the keys are the field's
+          opened();
+          await handled();
+          expect(pressAsUser(mockTextarea, 'x')).toBe(true);
+          expect(written).toHaveBeenCalledOnce();
+        });
+
+        it('gives them to the field when the selector does not open', async () => {
+          const { opened } = await typeOver();
+          pressAsUser(mockTextarea, 'h');
+          pressAsUser(mockTextarea, 'i');
+
+          opened();
+          await handled();
+
+          expect(written.mock.calls).toEqual([['insertText', 'hi']]);
+        });
+
+        it('gives them to the field that took the place of theirs, before the next key', async () => {
+          const { open } = await typeOver();
+          pressAsUser(mockTextarea, 'h');
+          pressAsUser(mockTextarea, 'i');
+          const next = addField();
+          mockTextarea.remove();
+          next.focus();
+          next.setSelectionRange(0, 0);
+
+          expect(pressAsUser(next, 'x')).toBe(true);
+          expect(written.mock.calls).toEqual([['insertText', 'hi']]);
+          expect(open).toHaveBeenCalledOnce();
+        });
+
+        // Its limit, one second, on the real clock
+        it('gives them to the field after a second, and holds no more', async () => {
+          await typeOver();
+          pressAsUser(mockTextarea, 'h');
+          pressAsUser(mockTextarea, 'i');
+
+          await vi.waitFor(() => { expect(written.mock.calls).toEqual([['insertText', 'hi']]); }, { timeout: 5000 });
+
+          expect(selector().close).toHaveBeenCalledWith(false);
+          expect(pressAsUser(mockTextarea, 'x')).toBe(true);
+        }, 10_000);
+
+        // The same second
+        it('holds none typed after a second: the field takes it, and the opening is dropped', async () => {
+          await typeOver();
+          await new Promise((resolve) => { window.setTimeout(resolve, 1050); });
+          expect(selector().close).not.toHaveBeenCalled();
+
+          expect(pressAsUser(mockTextarea, 'x')).toBe(true);
+          expect(selector().close).toHaveBeenCalledWith(false);
+        }, 10_000);
+
+        it('holds the text that comes with no key after them, not before', async () => {
+          const { take } = await typeOver();
+          const write = (text: string, inputType = 'insertText') =>
+            asUser(mockTextarea, new InputEvent('beforeinput', { data: text, inputType, bubbles: true, composed: true, cancelable: true }));
+
+          expect(write('🙂')).toBe(true);
+          pressAsUser(mockTextarea, 'h');
+          expect([write('🙂'), write('か', 'insertCompositionText')]).toEqual([false, true]);
+
+          expect(take()).toBe('h🙂');
+          expect(selector().close).not.toHaveBeenCalled();
+        });
+
+        it.each([' ', '/', 'Enter', 'Dead'])('drops the opening on "%s" right after the //: the field takes it', async (key) => {
+          await typeOver();
+          expect(pressAsUser(mockTextarea, key)).toBe(true);
+          expect(selector().close).toHaveBeenCalledWith(false);
+          expect(written).not.toHaveBeenCalled();
+        });
+
+        it('a dropped opening that still loads leaves the next // alone', async () => {
+          const { open, typeSlashes } = await typeOver();
+          pressAsUser(mockTextarea, 'ArrowLeft');
+          typeSlashes(mockTextarea);
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); });
+          selector().close.mockClear();
+
+          expect(pressAsUser(mockTextarea, 'a')).toBe(false);
+          expect((open.mock.calls[1][3] as () => string)()).toBe('a');
+          expect(selector().close).not.toHaveBeenCalled();
+        });
+
+        it('writes them in no log', async () => {
+          const logger = await import('../../utils/logger');
+          await typeOver();
+          for (const key of 'secret') {
+            pressAsUser(mockTextarea, key);
+          }
+          pressAsUser(mockTextarea, 'ArrowLeft');
+
+          expect(written.mock.calls).toEqual([['insertText', 'secret']]);
+          const logged = [logger.debug, logger.info, logger.warn, logger.error].map((log) => vi.mocked(log).mock.calls).flat(1);
+          expect(logged).not.toHaveLength(0);
+          expect(JSON.stringify(logged)).not.toContain('secret');
+        });
+
+        // Chrome handles the keys that wait before any timer: on a page busy with the slash, the letter comes
+        // before the field is read
+        it('the letter that comes before the // is read has it read, and is held', async () => {
+          const { open, typeSlashes } = await listen();
+          open.mockReturnValue(new Promise(() => { /* still loading */ }));
+          const { EventManager } = await import('../../ui/event-manager');
+          const keydown = (EventManager as unknown as Mock).mock.results.at(-1)?.value.addTrackedEventListener.mock.calls
+            .find((call: unknown[]) => call[0] === document && call[1] === 'keydown')[2];
+          document.addEventListener('keydown', keydown, true);
+          try {
+            typeSlashes(mockTextarea);
+            // A letter in another field is not for it
+            document.body.append(elsewhere);
+            expect(pressAsUser(elsewhere, 'x')).toBe(true);
+            elsewhere.remove();
+            expect(mockTextarea.value).toBe('Draft //');
+
+            expect(pressAsUser(mockTextarea, 's')).toBe(false);
+            expect(pressAsUser(mockTextarea, 'u')).toBe(false);
+            // With the //, not with a timer that comes later
+            await Promise.resolve();
+            expect(mockTextarea.value).toBe('Draft ');
+            await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+            expect((open.mock.calls[0][3] as () => string)()).toBe('su');
+          } finally {
+            document.removeEventListener('keydown', keydown, true);
+          }
+        });
+      });
+
+      it('drops the opening when the user goes on in the field while the selector loads', async () => {
+        const { open, typeSlashes } = await listen();
+        // Each opening is still loading
+        open.mockReturnValue(new Promise(() => { /* still loading */ }));
+        const typeAgain = async (): Promise<void> => {
+          const times = open.mock.calls.length + 1;
+          typeSlashes(mockTextarea);
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(times); });
+          selector().close.mockClear();
+        };
+
+        // Shift alone does nothing; an arrow moves the caret. A click on another field, a paste from the
+        // context menu in this one: no key, same result
+        await typeAgain();
+        pressAsUser(mockTextarea, 'Shift');
         expect(selector().close).not.toHaveBeenCalled();
-        press('a');
+        pressAsUser(mockTextarea, 'ArrowLeft');
         expect(selector().close).toHaveBeenCalledWith(false);
 
-        // A click on another field, a paste from the context menu in this one: no key, same result
         const elsewhere = document.createElement('input');
         document.body.appendChild(elsewhere);
         for (const [type, target] of [['pointerdown', elsewhere], ['paste', mockTextarea], ['compositionstart', mockTextarea]] as const) {
-          selector().close.mockClear();
-          const action = new Event(type, { bubbles: true, composed: true });
-          Object.defineProperty(action, 'isTrusted', { value: true });
-          target.dispatchEvent(action);
+          await typeAgain();
+          asUser(target, new Event(type, { bubbles: true, composed: true }));
           expect(selector().close, type).toHaveBeenCalledWith(false);
         }
 
         // A paste in another field is not a click, and is not in this field: the opening stays
-        selector().close.mockClear();
-        const paste = new Event('paste', { bubbles: true, composed: true });
-        Object.defineProperty(paste, 'isTrusted', { value: true });
-        elsewhere.dispatchEvent(paste);
+        await typeAgain();
+        asUser(elsewhere, new Event('paste', { bubbles: true, composed: true }));
         expect(selector().close).not.toHaveBeenCalled();
         // And what a script sends is not the user
         mockTextarea.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
@@ -835,9 +1044,9 @@ describe('PromptLibraryInjector', () => {
           });
           /** A key typed in the field: in the emptied text, it goes in that text, and with it. */
           const type = (key: string): void => {
-            const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true });
-            Object.defineProperty(event, 'isTrusted', { value: true });
-            field.dispatchEvent(event);
+            if (!pressAsUser(field, key)) {
+              return;
+            }
             if (emptied) {
               text.appendData(key);
             } else {
@@ -875,15 +1084,13 @@ describe('PromptLibraryInjector', () => {
           expect(lexical.querySelector('span')).toBeNull();
         });
 
-        it('drops the opening when the user goes on typing while the editor tidies up', async () => {
+        it('drops the opening when the user goes on in the field while the editor tidies up', async () => {
           const { open } = await listen();
           lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
-          const event = new KeyboardEvent('keydown', { key: 'a', bubbles: true, composed: true });
-          Object.defineProperty(event, 'isTrusted', { value: true });
-          lexical.dispatchEvent(event);
+          pressAsUser(lexical, 'ArrowLeft');
           await new Promise(resolve => window.setTimeout(resolve, 150));
 
           expect(open).not.toHaveBeenCalled();
@@ -911,7 +1118,7 @@ describe('PromptLibraryInjector', () => {
           expect(lexical.innerHTML).toBe('<p><br></p>');
         });
 
-        it('in Lexical, keeps a key typed right after the // is gone, and drops the opening', async () => {
+        it('in Lexical, a letter typed right after the // is gone is the search, not text of the field', async () => {
           const { open } = await listen();
           // The selector is still loading when the key comes
           open.mockReturnValue(new Promise(() => { /* still loading */ }));
@@ -926,8 +1133,9 @@ describe('PromptLibraryInjector', () => {
           lexical.type('t');
           await new Promise(resolve => window.setTimeout(resolve, 50));
 
-          expect(lexical.textContent).toBe('t');
-          expect(selector().close).toHaveBeenCalledWith(false);
+          expect(lexical.textContent).toBe('');
+          expect(selector().close).not.toHaveBeenCalled();
+          expect((open.mock.calls[0][3] as () => string)()).toBe('t');
         });
       });
 
