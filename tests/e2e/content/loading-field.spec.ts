@@ -85,6 +85,22 @@ test.describe('A // typed in the <textarea> ChatGPT shows while it loads', () =>
     }
   }
 
+  // That is before its search field had the focus, until My-Prompt-Manager-gmrk: the selector closed
+  test('the editor comes as the selector enters the page: the selector is over it, with the keyboard', async ({ context, storage }) => {
+    await seed(storage);
+    const page = await openLoadingPage(context);
+    await page.evaluate(() => {
+      new MutationObserver((_records, observer) => {
+        if (document.getElementById('mpm-prompt-selector')) {
+          observer.disconnect();
+          (window as unknown as { __exchange: () => void }).__exchange();
+        }
+      }).observe(document.body, { childList: true });
+    });
+    await typeSlashes(page, 'Hi there');
+    await expectOverTheEditor(page, 'Hi there');
+  });
+
   test('the editor comes in the task that writes the second slash: the // stays, as typed', async ({ context, storage }) => {
     await seed(storage);
     const page = await openLoadingPage(context, { after: 'same task', focusAt: [250] });
@@ -101,8 +117,6 @@ test.describe('A // typed in the <textarea> ChatGPT shows while it loads', () =>
     const page = await openLoadingPage(context);
     await typeSlashes(page, 'Hi there');
     await expectSelectorOpen(page);
-    // The selector listens to its search field a moment after it shows (My-Prompt-Manager-gmrk)
-    await page.waitForTimeout(250);
     await page.keyboard.type('summ');
     await exchangeTextarea(page);
     await page.waitForTimeout(SETTLED_MS);

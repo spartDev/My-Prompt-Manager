@@ -3,6 +3,7 @@
  * first time the selector opens, so a page where it never opens does not load React (ADR-002).
  */
 
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 
 import { InsertionFeedback, type InsertionFeedbackProps } from './InsertionFeedback';
@@ -16,6 +17,8 @@ export interface SelectorLayerProps {
 
 export interface SelectorRoot {
   render: (props: SelectorLayerProps) => void;
+  /** Runs `update`, and what it renders to the end, effects included, before it returns. */
+  renderNow: (update: () => void) => void;
   unmount: () => void;
 }
 
@@ -31,6 +34,7 @@ export function createSelectorRoot(container: HTMLElement): SelectorRoot {
         </>
       );
     },
+    renderNow: flushSync,
     unmount: () => {
       root.unmount();
     }
