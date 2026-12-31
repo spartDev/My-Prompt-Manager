@@ -49,7 +49,7 @@ export const readWhatsNewRecord = async (): Promise<WhatsNewRecord> => {
 };
 
 // Shared by the popup, the side panel and the service worker through the Web Locks API. Clear All
-// Data takes it after the icon placement repairs lock and before the Welcome lock
+// Data takes it after the granted permissions lock and before the Welcome lock
 // (StorageManager.clearAllData), so a write waiting in another context lands before the clear or
 // after it, never in the middle.
 const whatsNewLock = new AsyncMutex({ scope: 'WhatsNew' });

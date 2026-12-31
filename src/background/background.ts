@@ -4,6 +4,7 @@
  */
 
 import { isHostToGrant, isManifestHost } from "../config/platforms";
+import { withGrantedPermissionsLock } from "../services/grantedPermissionsLock";
 import {
   type HostGrantAnswer,
   type HostGrantChangedMessage,
@@ -1471,8 +1472,8 @@ async function handleIconPlacementReported(
 
 /**
  * Gives the content script to the tab of a Custom site a page of the extension just saved, if the Site
- * settings still have the site on: one turned off or removed since gets nothing in its tab. Answered at
- * once, as handleRequestPermission is
+ * settings still have the site on: one turned off or removed since gets nothing in its tab. The answer
+ * waits for no tab, as handleRequestPermission's
  */
 async function handleRequestInjection(
   tabId: number | undefined,
@@ -1533,27 +1534,31 @@ async function handleRequestPermission(
         }
       }
 
-      // At a hostname no stored site has, the record first drops what Chrome no longer holds: a site is being added
-      // there, and its row would say that what was taken back of one removed since is off (My-Prompt-Manager-tr4z).
-      // A read that fails drops nothing
-      const customSites = await readSiteSettings().then((stored) => stored.customSites, () => null);
-      const isBeingAdded = (hostname: string) =>
-        customSites !== null && origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
+      // Under the lock Clear All Data takes too: of two requests at once, from two windows, neither writes back a list
+      // read before the other's write, nor one read before a clear (My-Prompt-Manager-x1fg)
+      await withGrantedPermissionsLock(async () => {
+        // At a hostname no stored site has, the record first drops what Chrome no longer holds: a site is being added
+        // there, and its row would say that what was taken back of one removed since is off (My-Prompt-Manager-tr4z).
+        // A read that fails drops nothing
+        const customSites = await readSiteSettings().then((stored) => stored.customSites, () => null);
+        const isBeingAdded = (hostname: string) =>
+          customSites !== null && origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
 
-      // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
-      const settings = await chrome.storage.local.get(["grantedPermissions"]);
-      const allowed = (settings.grantedPermissions as string[] | undefined) || [];
-      const kept = await Promise.all(allowed.map(async (origin) =>
-        !isBeingAdded(origin.split("/")[2]) || (await chrome.permissions.contains({ origins: [origin] }).catch(() => true))));
-      const grantedPermissions = allowed.filter((_origin, index) => kept[index]);
+        // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
+        const settings = await chrome.storage.local.get(["grantedPermissions"]);
+        const allowed = (settings.grantedPermissions as string[] | undefined) || [];
+        const kept = await Promise.all(allowed.map(async (origin) =>
+          !isBeingAdded(origin.split("/")[2]) || (await chrome.permissions.contains({ origins: [origin] }).catch(() => true))));
+        const grantedPermissions = allowed.filter((_origin, index) => kept[index]);
 
-      for (const origin of origins) {
-        if (!grantedPermissions.includes(origin)) {
-          grantedPermissions.push(origin);
+        for (const origin of origins) {
+          if (!grantedPermissions.includes(origin)) {
+            grantedPermissions.push(origin);
+          }
         }
-      }
 
-      await chrome.storage.local.set({ grantedPermissions });
+        await chrome.storage.local.set({ grantedPermissions });
+      });
     }
 
     sendResponse({ success: granted });

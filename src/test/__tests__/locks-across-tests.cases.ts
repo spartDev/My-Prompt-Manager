@@ -9,6 +9,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import { withGrantedPermissionsLock } from '../../services/grantedPermissionsLock';
 import { changeIconPlacementRepairs, ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { changeSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import { StorageManager } from '../../services/storage';
@@ -29,7 +30,7 @@ interface LockedWrite {
 }
 
 const LOCKED_WRITES: LockedWrite[] = [
-  // The five locks a module makes once, when it loads
+  // The six locks a module makes once, when it loads
   { lock: 'Welcome', key: WELCOME_KEY, write: () => writeWelcomeRecord({ status: 'done' }) },
   { lock: "What's new", key: WHATS_NEW_KEY, write: () => recordInstall('1.0.0') },
   { lock: 'usage history', key: USAGE_STORAGE_KEY, write: () => UsageTracker.getInstance().record('prompt-1', 'claude', null) },
@@ -43,6 +44,11 @@ const LOCKED_WRITES: LockedWrite[] = [
         hostname: 'claude.ai',
         positioning: { mode: 'custom', selector: '#send', placement: 'before' }
       })
+  },
+  {
+    lock: 'granted permissions',
+    key: 'grantedPermissions',
+    write: () => withGrantedPermissionsLock(() => chrome.storage.local.set({ grantedPermissions: ['https://chat.example.com/*'] }))
   },
   // The Prompts lock of the test's own StorageManager, which Node 24 and later shared through their
   // own navigator.locks under node, and of the real one a test gets back with vi.restoreAllMocks(),

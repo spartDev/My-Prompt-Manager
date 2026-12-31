@@ -40,8 +40,9 @@ async function askChrome(origins: string[]): Promise<boolean> {
   }
 
   // Granted: the service worker adds the content script to the open tabs of the origins whose site is
-  // on, however late Chrome's answer came (My-Prompt-Manager-uyew). It answers at once, no tab holding
-  // the caller's save, and a failure there does not take the grant back
+  // on, however late Chrome's answer came (My-Prompt-Manager-uyew). Its answer waits for no tab, only for the
+  // origins to be recorded, after a Clear All Data that runs in another window (My-Prompt-Manager-x1fg): the
+  // caller saves its site then. A failure there does not take the grant back
   try {
     await chrome.runtime.sendMessage({
       type: 'REQUEST_PERMISSION',
