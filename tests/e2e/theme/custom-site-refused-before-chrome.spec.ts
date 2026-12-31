@@ -32,7 +32,7 @@ import type { BrowserContext, Locator, Page, Worker } from '@playwright/test';
 
 import { type CustomSite, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { allowSiteAccessWhenAsked, giveAccessToSites } from '../fixtures/site-access';
 import { fillAddress } from '../utils/customSiteAddress';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
@@ -235,18 +235,19 @@ const pickTheTextarea = async (site: Page) => {
   await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 };
 
-const seed = async (storage: ExtensionStorage, theme: Theme, surface: Surface) => {
+const seed = async (context: BrowserContext, extensionId: string, storage: ExtensionStorage, theme: Theme, surface: Surface) => {
   await seedLibrary(storage, {
     settings: { ...DEFAULT_SETTINGS, theme, interfaceMode: surface === 'sidepanel' ? 'sidepanel' : 'popup' }
   });
   await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [NOTES] } });
+  await giveAccessToSites(context, extensionId, [NOTES]);
 };
 
 test.describe('Add a custom site: a refusal made before Chrome is asked', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of ['popup', 'sidepanel'] as const) {
       test(`shows beside Add Site, in view with it, which keeps the keyboard, the address marked, Chrome asked nothing; Cancel gives the keyboard to Add a custom site (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
-        await seed(storage, theme, surface);
+        await seed(context, extensionId, storage, theme, surface);
         // Chrome's prompt for the site, which Playwright cannot answer, allowed ahead of time
         await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
         await notePermissionRequests(page);
@@ -317,8 +318,8 @@ test.describe('Add a custom site: a refusal made before Chrome is asked', () => 
 test.describe('Add a custom site: Settings left and opened again while Add Site waits for Chrome', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of ['popup', 'sidepanel'] as const) {
-      test(`'Add a custom site' waits, opening nothing, Chrome asked once; free once Chrome answers (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
-        await seed(storage, theme, surface);
+      test(`'Add a custom site' waits, opening nothing, Chrome asked once; free once Chrome answers (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await seed(context, extensionId, storage, theme, surface);
         await holdPermissionRequests(page);
         await page.setViewportSize(SURFACES[surface]);
         await page.goto(`chrome-extension://${extensionId}/src/${surface}.html`);

@@ -34,7 +34,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import { type CustomSite, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { giveAccessToSites, giveSiteAccess } from '../fixtures/site-access';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
 
@@ -57,9 +57,10 @@ type Theme = 'light' | 'dark';
 
 const THEMES: readonly Theme[] = ['light', 'dark'];
 
-/** Every page of the test's websites, each with its own title */
-const serveTheSites = (context: BrowserContext) =>
-  context.route(/^https:\/\/(?:wiki|chat|notes)\.example\.com\//, async (route) => {
+/** Every page of the test's websites, each with its own title, and Wiki's access given, before the test opens its tabs */
+const serveTheSites = async (context: BrowserContext, extensionId: string): Promise<void> => {
+  await giveAccessToSites(context, extensionId, [WIKI]);
+  await context.route(/^https:\/\/(?:wiki|chat|notes)\.example\.com\//, async (route) => {
     const { hostname } = new URL(route.request().url());
     const title = [CHAT, NOTES].find(({ url }) => new URL(url).hostname === hostname)?.title ?? WIKI.displayName;
     await route.fulfill({
@@ -68,6 +69,7 @@ const serveTheSites = (context: BrowserContext) =>
       body: `<!DOCTYPE html><html><head><title>${title}</title></head><body><main><textarea rows="6" cols="40"></textarea></main></body></html>`
     });
   });
+};
 
 /** A tab opened at `url`, the active one of the window */
 const openTab = async (context: BrowserContext, url: string): Promise<Page> => {
@@ -130,7 +132,7 @@ const pickElementRow = (button: Locator) => button.evaluate((element) => {
 for (const theme of THEMES) {
   for (const surface of ['popup', 'sidepanel'] as const) {
     test(`the label of Pick Element is on one line, in a row that does not overflow (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
+      await serveTheSites(context, extensionId);
       await openTab(context, CHAT.url);
       const section = await openSettings(page, storage, extensionId, surface, theme);
       await openTheForm(section);
@@ -155,7 +157,7 @@ test.describe('The form on a page Chrome keeps extensions out of', () => {
   for (const theme of THEMES) {
     for (const surface of ['popup', 'sidepanel'] as const) {
       test(`offers nothing: empty fields, no "Current page detected" and no note; on a website, filled as before (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
-        await serveTheSites(context);
+        await serveTheSites(context, extensionId);
         const own = `chrome-extension://${extensionId}/src/${surface}.html`;
         for (const url of ['chrome://version/', own]) {
           const tab = url === own ? page : await openTab(context, url);
@@ -185,9 +187,9 @@ test.describe('The form on a page Chrome keeps extensions out of', () => {
 for (const theme of THEMES) {
   for (const surface of ['popup', 'sidepanel'] as const) {
     test(`the current tab's site added from another surface while Chrome asks for Add Site: the reason is in view beside Add Site, with the keyboard, the note under the address, and the site is kept as it was (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
-      // The page's grant is the test's; the service worker then asks Chrome itself, allowed ahead of time
-      await allowSiteAccessWhenAsked(context, extensionId, [`${CHAT.url}*`]);
+      await serveTheSites(context, extensionId);
+      // The page's grant is the test's; Chrome holds the access the other surface was given
+      await giveSiteAccess(context, extensionId, [`${CHAT.url}*`]);
       await openTab(context, CHAT.url);
       await page.addInitScript(() => {
         Object.defineProperty(chrome.permissions, 'request', {
@@ -244,7 +246,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
 
   for (const theme of THEMES) {
     test(`"Add a custom site" turns on and off with the tab, and the form is for the tab it opened on (${theme})`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
+      await serveTheSites(context, extensionId);
       const wiki = await openTab(context, WIKI_URL);
       const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
       await expect(addRow(section)).toBeDisabled();
@@ -286,7 +288,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
 
     // The other surface's write is one of the service worker's here: the popup, or another window's side panel
     test(`the form's own site added, then removed, elsewhere: its note says so at once, the user on another tab (${theme})`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
+      await serveTheSites(context, extensionId);
       await openTab(context, CHAT.url);
       const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
       await openTheForm(section);
@@ -311,7 +313,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
     });
 
     test(`turned off with the keyboard on it, "Add a custom site" hands it to the switch above (${theme})`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
+      await serveTheSites(context, extensionId);
       const wiki = await openTab(context, WIKI_URL);
       await openTab(context, CHAT.url);
       const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
@@ -329,7 +331,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
   }
 
   test('a fast series of switches: the last tab wins', async ({ context, page, storage, extensionId }) => {
-    await serveTheSites(context);
+    await serveTheSites(context, extensionId);
     await openTab(context, WIKI_URL);
     await openTab(context, CHAT.url);
     await openTab(context, NOTES.url);
@@ -354,7 +356,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
     { host: 'www.acme.localhost', site: 'Acme.localhost' }
   ].flatMap((at) => [{ ...at, when: 'at once', late: false }, { ...at, when: 'late', late: true }])) {
     test(`a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come, at ${host}, its title given ${when}`, async ({ context, page, storage, extensionId }) => {
-      await serveTheSites(context);
+      await serveTheSites(context, extensionId);
       // A server of the test's own, not a route: Playwright routes nothing of a tab the extension opens until it has attached to it
       let answer: () => void = () => undefined;
       const answered = new Promise<void>((resolve) => { answer = resolve; });

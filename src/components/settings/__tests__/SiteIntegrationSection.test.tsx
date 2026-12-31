@@ -35,6 +35,11 @@ const defaultProps = {
   onShowToast: vi.fn()
 };
 
+/** Chrome holds the access to every site, as after the user's Allow: with none, a Custom site's row says so (CustomSitesList.test.tsx) */
+const chromeHoldsEverySite = (): void => {
+  vi.mocked(chrome.permissions.contains).mockImplementation((async () => true) as never);
+};
+
 const getAddButton = () => screen.getByRole('button', { name: /Add a custom site/ });
 
 describe('SiteIntegrationSection - AI sites group', () => {
@@ -121,9 +126,7 @@ describe('SiteIntegrationSection - AI sites group', () => {
     );
     const hostSwitch = (name: string) => screen.findByRole('switch', { name });
 
-    beforeEach(() => {
-      vi.mocked(chrome.permissions.contains).mockImplementation((async () => true) as never);
-    });
+    beforeEach(chromeHoldsEverySite);
 
     it.each([
       ['on', { enabled: true }, ['copilot.microsoft.com']],
@@ -550,6 +553,7 @@ describe('SiteIntegrationSection - an export the clipboard refuses', () => {
   const information = 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.';
 
   beforeEach(() => {
+    chromeHoldsEverySite();
     (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
   });
 
@@ -1158,6 +1162,7 @@ const previewTheCodeOf = async (site: CustomSite) => {
 // the preview showed, then the list once the site was imported
 describe('SiteIntegrationSection - the text of a configuration code, as typed', () => {
   beforeEach(() => {
+    chromeHoldsEverySite();
     (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
     (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
   });
@@ -2563,7 +2568,10 @@ describe('SiteIntegrationSection - the side panel follows the active tab of its 
   const CLAUDE_TAB = { id: 3, url: 'https://claude.ai/new', title: 'Claude' };
 
   let tabs: ReturnType<typeof followedTabs>;
-  beforeEach(() => { tabs = followedTabs(ALPHA_TAB); });
+  beforeEach(() => {
+    chromeHoldsEverySite();
+    tabs = followedTabs(ALPHA_TAB);
+  });
   afterEach(() => { tabs.restore(); });
 
   const renderPanel = async (wrap: (tree: ReactElement) => ReactElement = (tree) => tree) => {

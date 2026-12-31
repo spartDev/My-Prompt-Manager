@@ -2,7 +2,7 @@ import { type FC, useCallback, useId, useState } from 'react';
 
 import { COPILOT_REDIRECT_HOSTNAME, M365_WORK_ACCOUNT_HOSTNAME } from '../../config/platforms';
 import { type BusyResult, useBusyButtons } from '../../hooks/useBusyButton';
-import { useHostGrants } from '../../hooks/useHostGrants';
+import { type UseHostGrantsReturn, useHostGrants } from '../../hooks/useHostGrants';
 import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { requestHostGrant, revokeHostGrant } from '../../services/hostGrants';
 import { cn, Logger, toError } from '../../utils';
@@ -25,6 +25,13 @@ const OUTCOME_TEXT: Readonly<Record<OutcomeKind, string>> = {
   kept: "Chrome kept access. Change it in the extension's site access in Chrome."
 };
 
+/** What an off switch is there for, at the end of the line that says what is missing */
+const TURN_ON = 'Turn this switch on to allow it.';
+
+/** What a Custom site's own row says of the access to it that Chrome holds no more (My-Prompt-Manager-tr4z) */
+const siteOffText = (address: string): string =>
+  `Access to ${address} is off in Chrome, so the extension can't work there.`;
+
 /**
  * What a host says of the Custom site the user kept there, which runs on the host's grant
  * (My-Prompt-Manager-64ld): with the grant, why its switch stays on, that the site's own switch decides
@@ -34,7 +41,9 @@ const OUTCOME_TEXT: Readonly<Record<OutcomeKind, string>> = {
 const keptSiteText = (host: string, granted: boolean): string =>
   granted
     ? `Your custom site ${host} uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.`
-    : `Your custom site ${host} needs this access to work. Turn this switch on to allow it.`;
+    : `Your custom site ${host} needs this access to work. ${TURN_ON}`;
+
+const askForHost = (host: string): Promise<boolean> => requestHostGrant([host]);
 
 /** An outcome, with the grant Chrome held once it was read: it stays only while Chrome still holds that */
 interface Outcome {
@@ -54,10 +63,20 @@ interface HostGrantSwitchesProps {
   keptHosts?: readonly string[];
 }
 
+interface GrantSwitchesProps extends HostGrantSwitchesProps, UseHostGrantsReturn {
+  /** Asks Chrome for a host, in the user's click; false when the user refuses, rejects when Chrome cannot be asked */
+  ask: (host: string) => Promise<boolean>;
+  /** In a Custom site's own row: the id its line that says the access is off takes, to describe the row's switch too */
+  siteOffId?: string;
+}
+
 interface HostGrantLineProps {
   host: string;
   granted: boolean;
   kept: boolean;
+  /** The id of the list's heading: with the host, it names the switch in a Custom site's own row, whose switch can have the host's name */
+  headingId: string;
+  siteOffId?: string;
   outcome: OutcomeKind | null;
   /** Chrome has not answered its own change yet */
   busy: boolean;
@@ -67,7 +86,7 @@ interface HostGrantLineProps {
 }
 
 /** One host to grant: its name, the account it serves, and the switch that asks Chrome for it or gives it back */
-const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, busy, waiting, onChange }) => {
+const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, headingId, siteOffId, outcome, busy, waiting, onChange }) => {
   const id = useId();
   const nameId = `${id}-name`;
   const accountId = `${id}-account`;
@@ -91,14 +110,16 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
           // The Custom site kept here runs on this grant: given back, that site's own switch would stay on
           // where nothing runs (My-Prompt-Manager-64ld). With no grant, the switch is off, and free to ask for it
           unavailable={kept && granted}
-          labelledBy={nameId}
+          labelledBy={siteOffId ? `${headingId} ${nameId}` : nameId}
           describedBy={[account ? accountId : null, kept ? keptId : null, outcome ? outcomeId : null].filter(Boolean).join(' ')}
         />
       </div>
       {kept && (
         <p id={keptId} data-testid="host-grant-kept" className="mt-1.5 py-1.5 px-2 bg-accent-subtle border border-accent rounded-lg flex items-start gap-2 text-xs text-accent-strong">
           <DebugInfoIcon className="size-3 mt-0.5 shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{keptSiteText(host, granted)}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {siteOffId ? <><span id={siteOffId}>{siteOffText(host)}</span> {TURN_ON}</> : keptSiteText(host, granted)}
+          </span>
         </p>
       )}
       {/* In the document from the start, so a screen reader hears what is put in it */}
@@ -133,9 +154,11 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
  * others wait for it, the other host's switch too while it is off. Turned off, it asks Chrome nothing and
  * never waits. Its own change keeps it busy, with the keyboard, until the grant is read again.
  */
-const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }) => {
+const HostGrantSwitches: FC<HostGrantSwitchesProps> = (props) => <GrantSwitches {...props} {...useHostGrants()} ask={askForHost} />;
+
+/** The switches themselves, for the grants given: the hosts to grant's, and a Custom site's in its own row (CustomSitesList) */
+export const GrantSwitches: FC<GrantSwitchesProps> = ({ hosts, keptHosts = [], grants, readFailed, readAgain, ask, siteOffId }) => {
   const headingId = useId();
-  const { grants, readFailed, readAgain } = useHostGrants();
   const [outcomes, setOutcomes] = useState<Readonly<Record<string, Outcome | null>>>({});
   // Each switch from its press until Chrome's answer is read: Chrome's prompt may still be open
   const { busy, run } = useBusyButtons();
@@ -156,7 +179,7 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
     let done: boolean | Error;
     try {
       // Called before anything is awaited: Chrome shows its prompt only in the user's gesture
-      done = await (grant ? runPermissionRequest(() => requestHostGrant([host])) : revokeHostGrant([host]));
+      done = await (grant ? runPermissionRequest(() => ask(host)) : revokeHostGrant([host]));
     } catch (error) {
       done = toError(error);
       Logger.error(grant ? "Couldn't ask Chrome for a host to grant" : "Couldn't give back a host's grant", done, {
@@ -184,7 +207,7 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
         return outcome ? { ...previous, [host]: { ...outcome, said: true } } : previous;
       });
     };
-  }, [readAgain]);
+  }, [ask, readAgain]);
 
   const change = (host: string, grant: boolean): void => {
     // Read at the press too: another control's request may have started since the last render
@@ -215,6 +238,8 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
                 host={host}
                 granted={grants[host] ?? false}
                 kept={keptHosts.includes(host)}
+                headingId={headingId}
+                siteOffId={siteOffId}
                 outcome={outcome?.said ? outcome.kind : null}
                 busy={busy.has(host)}
                 waiting={requestUnderWay && !grants[host]}

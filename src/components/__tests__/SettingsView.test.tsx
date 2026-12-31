@@ -1959,6 +1959,8 @@ describe('SettingsView', () => {
     const chromeMock = getChromeMockFunctions();
     const storageMock = getMockStorageManager();
 
+    // Chrome holds its access, as after the user's Allow
+    (chromeMock.permissions.contains as Mock).mockResolvedValue(true);
     (chromeMock.storage.local.get as Mock).mockResolvedValue({
       promptLibrarySettings: {
         enabledSites: ['chatgpt.com'],

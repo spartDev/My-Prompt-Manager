@@ -18,7 +18,7 @@ import type { Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { allowSiteAccessWhenAsked, giveAccessToSites, giveSiteAccess } from '../fixtures/site-access';
 import { fillAddress } from '../utils/customSiteAddress';
 import { animationsDone, focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
@@ -90,6 +90,7 @@ const openSiteIntegration = async (
 ) => {
   await seedLibrary(storage, { settings: { theme } });
   await storage.seed({ promptLibrarySettings: { enabledSites: sites.enabledSites ?? ['chatgpt.com'], customSites: sites.customSites ?? [] } });
+  await giveAccessToSites(page.context(), extensionId, sites.customSites ?? []);
   await page.setViewportSize(SURFACES[surface]);
   await page.goto(`chrome-extension://${extensionId}/src/${surface}.html`);
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
@@ -1558,7 +1559,9 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // My-Prompt-Manager-uml4, review round 1: Add Site's grant replaced the site the other surface had added
       // while Chrome asked, its picked place included, and said nothing
-      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        // The access the other surface was given
+        await giveSiteAccess(context, extensionId, ['https://chat.example.com/*']);
         await holdPermissionRequests(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
