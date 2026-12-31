@@ -169,12 +169,29 @@ describe('the Prompts button of a Custom site, by a pick several elements fit as
           layOut();
         }
         await vi.advanceTimersByTimeAsync(250);
-        expect(anchor()?.tagName).not.toBe('TEXTAREA');
+        expect(anchor()).toBe(document.querySelectorAll('#ember456 > button')[1]);
       }
 
       // Placed once
       expect(document.querySelector('[data-mpm-placement]')).toBe(placed);
     });
+  });
+
+  // CodeRabbit on PR #950: the button went into the hidden toolbar, or to the bottom left of the page
+  it('is on the text field while the page hides the toolbar whose id it has made anew, and by the one picked once it shows', async () => {
+    const toolbar = (id: string, hidden = '') => `<div id="${id}"${hidden}>${'<button type="button" class="icon" data-testid="toolbar-button"></button>'.repeat(2)}</div>`;
+    show(NOTE + toolbar('ember123'));
+    const pick = pickOf(document.querySelectorAll('button')[1], 'now');
+    show(NOTE + toolbar('ember456', ' hidden'));
+
+    await start('#ember123 > button:nth-of-type(2)', pick);
+    expect(anchor()?.tagName).toBe('TEXTAREA');
+
+    document.querySelector('#ember456')?.removeAttribute('hidden');
+    document.body.append(document.createElement('p'));
+    layOut();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anchor()).toBe(document.querySelectorAll('#ember456 > button')[1]);
   });
 
   // The page keeps the field of its narrow layout, hidden, before the one it shows, with the same id
