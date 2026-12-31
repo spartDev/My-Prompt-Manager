@@ -1,7 +1,7 @@
 /**
  * AC3 of My-Prompt-Manager-ojz.8: the Platform pills of the Welcome's last step come from the config
  * (src/config/platforms.ts), never from a list of their own. A Platform added to the config here gets
- * its pill; Copilot and M365 Copilot, linked there, show once.
+ * its pill; Copilot and M365 Copilot, whose users land at hosts to grant, get none.
  */
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,7 @@ vi.mock('../../../config/platforms', async (importOriginal) => {
 });
 
 describe('Welcome step 3: the Platform pills read the config', () => {
-  it('a Platform added to the config gets its pill; linked Platforms appear once', () => {
+  it('a Platform added to the config gets its pill; Copilot, whose hosts are granted in Settings, gets none', () => {
     render(<WelcomeHost step={2} saveStep={vi.fn()} finishWelcome={vi.fn()} />);
 
     const pills = within(screen.getByRole('list', { name: 'Type // in the chat on' }))
@@ -37,7 +37,8 @@ describe('Welcome step 3: the Platform pills read the config', () => {
 
     expect(pills).toContain('DeepSeek');
     expect(pills.at(-1)).toBe('DeepSeek');
-    expect(pills.filter((name) => name?.includes('Copilot'))).toEqual(['Copilot']);
+    // Copilot works only once its hosts are allowed in Settings: no pill (ticket My-Prompt-Manager-1c88)
+    expect(pills.filter((name) => name?.includes('Copilot'))).toEqual([]);
     expect(new Set(pills).size).toBe(pills.length);
   });
 });

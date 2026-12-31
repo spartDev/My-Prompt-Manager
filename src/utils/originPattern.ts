@@ -9,3 +9,11 @@
  * http://<host>:3000/* alone does not contain http://<host>/*, so the page would get no Prompts button.
  */
 export const originPatternOf = (url: URL): string => `${url.protocol}//${url.hostname}/*`;
+
+/**
+ * The host permissions of a hostname with no address: https and http, asked in one request. A
+ * configuration code names a hostname and no scheme, and Chrome's prompt names the host alone, the
+ * same for one scheme or both. Asking for https alone left a site served over http without its
+ * Prompts button (My-Prompt-Manager-v3hk).
+ */
+export const hostnameOriginPatterns = (hostname: string): string[] => [`https://${hostname}/*`, `http://${hostname}/*`];

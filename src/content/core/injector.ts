@@ -12,6 +12,7 @@ import type { CustomSite, PromptIdAsRead } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
 import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
+import { heardOn, replacementOf, slashTargets } from '../selector/loadingField';
 import type { SelectorLibrary } from '../selector/selectorData';
 import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
@@ -25,6 +26,7 @@ import { injectCSS } from '../utils/styles';
 import { ThemeManager } from '../utils/theme-manager';
 
 import { AnchoredOverlay, INSIDE_CORNER_INSET } from './anchored-overlay';
+import { HostGrant } from './host-grant';
 import { IconPlacementController, placeAtAnchor, resolveIconPlacement } from './icon-placement';
 import { PlatformInsertionManager } from './insertion-manager';
 import { PlacementRepair } from './placement-repair';
@@ -79,6 +81,8 @@ export class PromptLibraryInjector {
   private readonly placement: IconPlacementController;
   /** The element the user picked for a built-in Platform whose chain's first anchor is not found, and the placement reports */
   private readonly repair: PlacementRepair;
+  /** Whether Chrome holds the grant of this page, at a host the manifest does not list: a host to grant of a Platform, a Custom site */
+  private readonly hostGrant: HostGrant;
   /** The picked element showed in the wait just read: the placement that follows was asked for by the pick (pickShowsBeside) */
   private pickShowed = false;
   /**
@@ -123,7 +127,7 @@ export class PromptLibraryInjector {
       insert: (prompt, content, target, asRead) => this.insertSelectedPrompt(prompt, content, target, asRead),
       restore: (text, target) => this.restoreInputText(text, target),
       onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
-    });
+    }, (field) => heardOn(field, hostname));
 
     // Initialize platform manager
     this.platformManager = new PlatformInsertionManager({
@@ -164,6 +168,7 @@ export class PromptLibraryInjector {
     this.repair = new PlacementRepair(hostname, () => {
       this.handleOverrideChange();
     });
+    this.hostGrant = new HostGrant(window.location);
 
     // Icon cleanup tracking (prevents MutationObserver memory leaks)
     this.iconCleanups = new Map();
@@ -177,15 +182,16 @@ export class PromptLibraryInjector {
   async initialize(): Promise<void> {
     if (this.state.isInitialized) {return;}
 
-    // Follows the Site settings before reading them: a change saved during the read is handled
-    // once the start is done, in the order storage made the changes
+    // Follows the Site settings, and the grant of this page, before reading them: a change
+    // made during the read is handled once the start is done, in the order it was made
     this.followSiteSettings();
+    this.followHostGrant();
     const started = this.start();
-    this.siteSettingsChanges = started.catch(() => undefined);
+    this.siteChanges = started.catch(() => undefined);
     await started;
   }
 
-  /** Reads the Site settings and starts on the site when it is on */
+  /** Reads the Site settings and starts on the site when it is on, and its host granted */
   private async start(): Promise<void> {
     const teardowns = this.teardowns;
     try {
@@ -197,17 +203,19 @@ export class PromptLibraryInjector {
       // Cleaned up during the reads: the page was left, or a newer start reads them for itself
       if (teardowns !== this.teardowns) {return;}
       this.state.settings = settings;
-      this.state.isSiteEnabled = siteOn;
+      // The grant as heard once the reads are done: a revoke heard during them is not undone
+      this.state.isSiteEnabled = siteOn && this.hostGrant.granted;
 
       debug('Site enablement check completed', {
         hostname: this.state.hostname,
-        isSiteEnabled: this.state.isSiteEnabled
+        isSiteEnabled: this.state.isSiteEnabled,
+        hostGranted: this.hostGrant.granted
       });
 
       // Set up even on a site that is off: the element picker's selector test reaches the page through it
       this.setupMessageListener();
 
-      // A site that is off waits for a change of the Site settings that turns it on
+      // A site that is off waits for a change of the Site settings that turns it on, or for the grant of its host
       if (!this.state.isSiteEnabled) {
         debug('Site is disabled, minimal initialization only (following the Site settings)', { hostname: this.state.hostname });
         // A turn-off read here, as an in-page navigation starts over, reaches no change of the Site
@@ -400,6 +408,8 @@ export class PromptLibraryInjector {
   private openFromTyping(field: HTMLElement, removed: () => void): void {
     let dropped = false;
     const teardowns = this.teardowns;
+    const page = heardOn(field, this.state.hostname);
+    const findReplacement = replacementOf(field, this.state.hostname);
     this.typedOpenings++;
     // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
     // field takes the focus): the user's own actions only, which are trusted events
@@ -407,7 +417,7 @@ export class PromptLibraryInjector {
       if (!event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
-      if (event.type === 'pointerdown' || event.composedPath().includes(field)) {
+      if (event.type === 'pointerdown' || event.composedPath().includes(field) || (findReplacement && !field.isConnected)) {
         debug('The user went on while the prompt selector was loading, opening dropped', { action: event.type });
         dropped = true;
         this.selector.close(false);
@@ -416,7 +426,7 @@ export class PromptLibraryInjector {
     const actions = ['keydown', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
     const stop = (): void => {
       for (const type of actions) {
-        document.removeEventListener(type, onUserAction, true);
+        page.removeEventListener(type, onUserAction, true);
       }
       // Called by a cleanup and at the end of the opening: counted once
       if (this.pending.delete(stop)) {
@@ -424,7 +434,7 @@ export class PromptLibraryInjector {
       }
     };
     for (const type of actions) {
-      document.addEventListener(type, onUserAction, true);
+      page.addEventListener(type, onUserAction, true);
     }
     // A cleanup takes these listeners away at once, whatever the opening still waits for
     this.pending.add(stop);
@@ -439,9 +449,10 @@ export class PromptLibraryInjector {
         removed();
       }
       // The site turned off or the injector cleaned up meanwhile: no selector over that page. Nor
-      // for a field the Platform replaced, or when the Prompts button opened the selector
-      if (!dropped && teardowns === this.teardowns && field.isConnected && !this.selector.isOpen) {
-        await this.selector.open(field, this.state.icon);
+      // for a field the Platform replaced, unless it is ChatGPT's loading one (loadingField.ts), or
+      // when the Prompts button opened the selector
+      if (!dropped && teardowns === this.teardowns && (field.isConnected || findReplacement) && !this.selector.isOpen) {
+        await this.selector.open(field, this.state.icon, findReplacement);
       }
     };
     // Once the selector shows, what the user does is its own business: the listeners go
@@ -491,12 +502,12 @@ export class PromptLibraryInjector {
     // While the // is taken out, and until the reads the slash's other events set have run, those
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
-    const onSlash = (event: Event): void => {
+    const onSlash = (page: EventTarget, event: Event): void => {
       if (this.standDownIfOrphaned() || this.selector.isOpen) {
         return;
       }
       const field = this.triggerField(event);
-      if (!field) {
+      if (!field || page !== heardOn(field, this.state.hostname)) {
         return;
       }
       // An editor that handles typing itself sends no input event: the key is heard as well, and so
@@ -534,9 +545,12 @@ export class PromptLibraryInjector {
     };
     // In the capture phase: a Platform's own slash menu (Microsoft 365 Copilot opens one on a /)
     // may stop the slash's events at its editor, before they reach the document
-    this.eventManager.addTrackedEventListener(document, 'keydown', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'beforeinput', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'input', onSlash, true);
+    for (const page of slashTargets(this.state.hostname)) {
+      const listener = (event: Event): void => { onSlash(page, event); };
+      this.eventManager.addTrackedEventListener(page, 'keydown', listener, true);
+      this.eventManager.addTrackedEventListener(page, 'beforeinput', listener, true);
+      this.eventManager.addTrackedEventListener(page, 'input', listener, true);
+    }
   }
 
   /** Stops listening for the element picker's selector test; null while the injector does not listen */
@@ -570,8 +584,8 @@ export class PromptLibraryInjector {
 
   /** Stops following the Site settings in storage; null while they are not followed */
   private stopFollowingSiteSettings: (() => void) | null = null;
-  /** The changes of the Site settings being handled, each after the one before it */
-  private siteSettingsChanges: Promise<void> = Promise.resolve();
+  /** The changes of the Site settings and of the grant of this host being handled, each after the one before it */
+  private siteChanges: Promise<void> = Promise.resolve();
   /** Counts the cleanups: an opening that started before one is not for the page after it. */
   private teardowns = 0;
 
@@ -582,7 +596,7 @@ export class PromptLibraryInjector {
   private followSiteSettings(): void {
     if (this.stopFollowingSiteSettings) {return;}
     const stopFollowing = onSiteSettingsChanged((settings) => {
-      this.siteSettingsChanges = this.siteSettingsChanges
+      this.siteChanges = this.siteChanges
         // A change queued before a full cleanup is not for this page any more, nor for the start that
         // follows that cleanup, which reads the Site settings itself
         .then(() => (this.stopFollowingSiteSettings === stopFollowing ? this.handleSiteSettingsChange(settings) : undefined))
@@ -594,9 +608,30 @@ export class PromptLibraryInjector {
   }
 
   /**
+   * Follows the grant of this page, at a host the manifest does not list (a host to grant of a
+   * Platform, a Custom site), which the service worker tells: a revoke stops the site as when the
+   * Site settings turn it off, and nothing starts until the host is granted again, whatever the Site
+   * settings say meanwhile; a grant starts it if they have it on. Each change is handled after the
+   * ones before it, those of the Site settings included.
+   */
+  private followHostGrant(): void {
+    this.hostGrant.follow(() => {
+      // Followed from initialize() until a full cleanup, as the Site settings are
+      const following = this.stopFollowingSiteSettings;
+      this.siteChanges = this.siteChanges
+        // As a change of the Site settings: not one queued before a full cleanup
+        .then(() => (this.stopFollowingSiteSettings === following ? this.handleHostGrantChange() : undefined))
+        .catch((err: unknown) => {
+          error('Failed to handle a change of the grant of this host', err as Error);
+        });
+    });
+  }
+
+  /**
    * Starts on the site when a change turns it on, stops when one turns it off, and starts over when
    * the Custom site of this hostname changes while it is on. A change that leaves both as they were,
-   * like the upgrade of stored data, only updates the settings.
+   * like the upgrade of stored data, only updates the settings. A host whose grant was revoked
+   * stays off.
    */
   private async handleSiteSettingsChange(newSettings: SiteSettings): Promise<void> {
     debug('Site settings changed', { hostname: this.state.hostname });
@@ -607,7 +642,7 @@ export class PromptLibraryInjector {
     const customSiteBefore = this.customSiteOf(this.state.settings);
     this.state.settings = newSettings;
     const wasSiteEnabled = this.state.isSiteEnabled;
-    this.state.isSiteEnabled = isHostnameEnabled(newSettings, this.state.hostname);
+    this.state.isSiteEnabled = this.hostGrant.granted && isHostnameEnabled(newSettings, this.state.hostname);
 
     if (wasSiteEnabled && !this.state.isSiteEnabled) {
       debug('Site disabled, performing partial cleanup', { hostname: this.state.hostname });
@@ -624,6 +659,34 @@ export class PromptLibraryInjector {
       await this.startOnEnabledSite();
     } else {
       debug('No site enablement change, updating settings only');
+    }
+  }
+
+  /**
+   * Stops on the site when its host's grant is revoked, as when the Site settings turn it off: the
+   * Prompts button, the Prompt selector, `//` and the page's listeners go. Starts on it when the
+   * grant comes back and the Site settings, read again, have it on.
+   */
+  private async handleHostGrantChange(): Promise<void> {
+    const teardowns = this.teardowns;
+    const granted = this.hostGrant.granted;
+    debug('Grant of this host changed', { hostname: this.state.hostname, granted });
+
+    // Read again: a store that cannot be read gives no, as at the start
+    const siteOn = granted && await isSiteEnabled(this.state.hostname);
+    // Cleaned up during the read: the page was left, or a newer start reads it for itself
+    if (teardowns !== this.teardowns) {return;}
+    const wasSiteEnabled = this.state.isSiteEnabled;
+    this.state.isSiteEnabled = siteOn && this.hostGrant.granted;
+
+    if (wasSiteEnabled && !this.state.isSiteEnabled) {
+      debug('Host grant revoked, performing partial cleanup', { hostname: this.state.hostname });
+      this.partialCleanup();
+      // As on a site turned off: nothing of the page's focus is kept
+      this.selector.forgetFocus();
+    } else if (!wasSiteEnabled && this.state.isSiteEnabled) {
+      debug('Host granted, performing full initialization', { hostname: this.state.hostname });
+      await this.startOnEnabledSite();
     }
   }
 
@@ -1937,8 +2000,9 @@ export class PromptLibraryInjector {
   }
 
   /**
-   * Partial cleanup - removes UI elements on a site turned off, and keeps following the Site settings
-   * and the selector test messages, so a change that turns the site on again starts it
+   * Partial cleanup - removes UI elements on a site turned off, or whose host's grant was revoked,
+   * and keeps following the Site settings, the grant and the selector test messages, so a change
+   * that turns the site on again starts it
    */
   private partialCleanup(): void {
     this.teardowns++;
@@ -1986,7 +2050,7 @@ export class PromptLibraryInjector {
 
     this.selector.destroy();
 
-    // Clean up managers (the storage subscription and the message listener stay)
+    // Clean up managers (the storage subscription, the grant's listener and the message listener stay)
     this.eventManager.cleanup();
     // A site turned off: an Insertion that waits for the Platform's editor writes nothing. A start over
     // on the site lets it end, as the user asked for it
@@ -2088,6 +2152,7 @@ export class PromptLibraryInjector {
     }
     this.stopListeningForSelectorTests = null;
     this.stopFollowingSiteSettings = null;
+    this.hostGrant.stop();
 
     // Reset state
     this.state.isInitialized = false;

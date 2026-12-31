@@ -79,6 +79,7 @@ import type { Category, Prompt } from '../../../src/types';
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { expect, test } from '../fixtures/extension';
+import { giveAccessToSites } from '../fixtures/site-access';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { LibraryPage } from '../pages/LibraryPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
@@ -1224,9 +1225,10 @@ test.describe("Forced colors: a Dropdown menu's item with the keyboard draws a r
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`a custom site's menu, opened with Enter, then ArrowDown (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+      test(`a custom site's menu, opened with Enter, then ArrowDown (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId }) => {
         await seedLibrary(storage, { settings: { theme } });
         await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [NOTION] } });
+        await giveAccessToSites(context, extensionId, [NOTION]);
         await open(page, extensionId, surface);
         await new SettingsPage(page).openFromLibrary();
         const row = page.getByTestId('site-row').filter({ has: page.getByRole('switch', { name: 'Notion', exact: true }) });
