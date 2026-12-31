@@ -88,7 +88,7 @@ const injectedTabs = (): (number | undefined)[] =>
     .filter(([injection]) => 'files' in injection)
     .map(([injection]) => injection.target.tabId);
 
-/** The service worker answers before the tabs get anything (My-Prompt-Manager-uyew): waits for its attempts to end */
+/** The service worker's answer waits for no tab (My-Prompt-Manager-uyew): waits for its attempts to end */
 const attemptsEnded = () => new Promise((resolve) => { setTimeout(resolve, 20); });
 
 /** The answer, or 'none' when it does not come: a page that never answers must not hold it */
@@ -430,7 +430,7 @@ describe('background: a page that answers no script, as while a dialog of it is 
   it.each([
     ['REQUEST_PERMISSION', { origins: ORIGINS }],
     ['REQUEST_INJECTION', { tabId: HTTPS_TAB.id }]
-  ])('%s is answered at once, and its tab gets the content script once it answers', async (type, data) => {
+  ])('%s is answered without waiting for the tab, which gets the content script once its page answers', async (type, data) => {
     const letItAnswer = holdThePageOf(HTTPS_TAB.id);
     const { send } = await startServiceWorker();
 
