@@ -740,6 +740,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         <SupportedSitesList
           siteConfigs={siteConfigs}
           enabledPlatforms={enabledPlatforms}
+          customSites={customSites}
           onSiteToggle={handlePlatformToggle}
           savingSites={savingSites}
           placementRepairs={placementRepairs}
