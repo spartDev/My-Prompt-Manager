@@ -10,7 +10,7 @@
 import { debug } from '../utils/logger';
 
 import { type InsertionPoint, insertionPointOf, takesPrompt, typeAtCaret } from './inputText';
-import type { FindReplacement } from './loadingField';
+import type { FindReplacement, Replacement } from './loadingField';
 
 /** The code of every key an input method takes (Chinese, Japanese, Korean...), the first of a word included, which `isComposing` misses. */
 const INPUT_METHOD_KEY = 229;
@@ -27,18 +27,85 @@ const typesCharacter = (event: KeyboardEvent): boolean =>
 /** Whether the key typed right after a `//` starts a search. A space or a slash does not: that is text, as in `// note` or `///`. */
 export const startsSearch = (event: KeyboardEvent): boolean => typesCharacter(event) && !/[\s/]/.test(event.key);
 
+/** The Enter that sends the message on the page; Shift+Enter and Alt+Enter, a line break, do not. */
+const isSendingEnter = (event: KeyboardEvent): boolean => event.key === 'Enter' && !event.shiftKey && !event.altKey && !composes(event);
+
+/** The browser does nothing with `event`, and what listens after this has none of it: all the page, but for its own capture on the window. */
 const keepFromPage = (event: Event): true => {
   event.preventDefault();
   event.stopImmediatePropagation();
   return true;
 };
 
+/**
+ * The keys kept from the page that are still down. It has not had them go down, so it does not have them go
+ * up, when some sites send the message, nor an Enter among them repeat. They can go up once the opening is
+ * over, so they are listened for apart from it: until the last one is up, or is pressed again, having gone up
+ * unheard, or the window loses the focus, and the keys with it.
+ */
+class KeysDown {
+  private readonly codes = new Set<string>();
+
+  add(event: KeyboardEvent): void {
+    this.codes.add(event.code || event.key);
+    for (const type of ['keydown', 'keyup', 'blur']) {
+      window.addEventListener(type, this.hear, true);
+    }
+  }
+
+  private readonly hear = (event: Event): void => {
+    if (!event.isTrusted) {
+      return;
+    }
+    if (!(event instanceof KeyboardEvent)) {
+      // A field that loses the focus is heard here too
+      if (!(event.target instanceof Node)) {
+        this.codes.clear();
+      }
+    } else if (this.codes.has(event.code || event.key)) {
+      const repeats = event.type === 'keydown' && event.repeat && event.key === 'Enter';
+      if (!repeats) {
+        this.codes.delete(event.code || event.key);
+      }
+      // A letter that repeats is text, as one pressed again: for the opening to hold, or for who has the focus
+      if (repeats || event.type === 'keyup') {
+        keepFromPage(event);
+      }
+    }
+    if (this.codes.size === 0) {
+      for (const type of ['keydown', 'keyup', 'blur']) {
+        window.removeEventListener(type, this.hear, true);
+      }
+    }
+  };
+}
+
+/** How long the page may take to come to the keys that wait. */
+const WAITING_KEYS_MS = 1000;
+
+/**
+ * Keeps from the page an Enter pressed before now, which `isForField` tells is for the input field, and which
+ * still waits: the user pressed it for the Prompt selector the page has just closed as it opened, and on the
+ * page it would send the message. One pressed from now on is the page's.
+ */
+export function keepWaitingEnter(isForField: (event: Event) => boolean): void {
+  const now = performance.now();
+  const down = new KeysDown();
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.isTrusted && event.timeStamp <= now && isSendingEnter(event) && isForField(event)) {
+      down.add(event);
+      keepFromPage(event);
+    }
+  };
+  window.addEventListener('keydown', onKeyDown, true);
+  window.setTimeout(() => { window.removeEventListener('keydown', onKeyDown, true); }, WAITING_KEYS_MS);
+}
+
 export class HeldLetters {
   private letters = '';
-  /** The keys held and still down, by their code: the page does not hear them go up either */
-  private readonly down = new Set<string>();
-  /** The caret of the field as the `//` was read: a range follows what the editor does with its text since */
-  private readonly caret: InsertionPoint;
+  private readonly down = new KeysDown();
+  /** The last caret known in the field, for when the page has taken the focus elsewhere */
+  private caret: InsertionPoint;
 
   constructor(private readonly field: HTMLElement, private readonly findReplacement: FindReplacement | null) {
     this.caret = insertionPointOf(field);
@@ -50,29 +117,52 @@ export class HeldLetters {
   }
 
   /**
-   * Holds `event` when it goes on with the search, so neither the field nor the page has it: a letter,
-   * then any character, with a key or without one (the emoji picker, a dictation), or the Enter that ends
-   * them. That Enter writes nothing: on the page it would send the message without its Prompt, as it goes
-   * down or, on some sites, up; Shift+Enter and Alt+Enter, a line break, would not. Returns whether it did.
+   * Notes where the caret is, if it is in the field. A range kept from before the editor drew its text
+   * again, as Lexical does once the `//` is out, is at the start of that text.
+   */
+  followCaret(): void {
+    this.caret = insertionPointOf(this.field) ?? this.caret;
+  }
+
+  /**
+   * Whether the user made `event` where the letters are typed: in the field. Once ChatGPT's loading field has
+   * left the page, that is in the one in its place, or in none. What is typed in any other field, which can
+   * be a password, is that field's.
+   */
+  isTypedHere(event: Event): boolean {
+    const path = event.composedPath();
+    if (this.field.isConnected) {
+      return path.includes(this.field);
+    }
+    if (!this.findReplacement) {
+      return false;
+    }
+    const place = this.place();
+    return path[0] === document.body || path[0] === document.documentElement || (place !== null && path.includes(place.field));
+  }
+
+  /**
+   * Holds `event`, typed here (isTypedHere), when it goes on with the search, so the field does not have it: a
+   * letter, then any character, with a key or without one (the emoji picker, a dictation), or the Enter that
+   * ends them. That Enter writes nothing: on the page it would send the message without its Prompt. Returns
+   * whether it did.
    */
   hold(event: Event): boolean {
-    if (event.type === 'keyup') {
-      return event instanceof KeyboardEvent && this.down.delete(event.code) && keepFromPage(event);
-    }
     const typed = event instanceof KeyboardEvent ? this.typedBy(event) : this.writtenBy(event);
     if (typed === null) {
       return false;
     }
     if (event instanceof KeyboardEvent) {
-      this.down.add(event.code);
+      this.down.add(event);
     }
+    this.followCaret();
     this.letters += typed;
     return keepFromPage(event);
   }
 
   /** What a key adds to the letters, nothing for the Enter that ends them; null when it is not to be held. */
   private typedBy(event: KeyboardEvent): string | null {
-    if (this.letters !== '' && event.key === 'Enter' && !event.shiftKey && !event.altKey && !composes(event)) {
+    if (this.letters !== '' && isSendingEnter(event)) {
       return '';
     }
     return (this.letters === '' ? startsSearch(event) : typesCharacter(event)) ? event.key : null;
@@ -102,13 +192,18 @@ export class HeldLetters {
     if (letters === '') {
       return;
     }
-    const caret = insertionPointOf(this.field) ?? this.caret;
-    const place = this.field.isConnected ? { field: this.field, point: caret } : this.findReplacement?.(this.field, caret) ?? focusedField();
+    const place = this.place() ?? focusedField();
     if (!place) {
       debug('The input field left the page with the letters typed after a //');
       return;
     }
     typeAtCaret(place.field, letters, place.point);
+  }
+
+  /** The field and its caret, or those of the one ChatGPT put in its place; null when there is none. */
+  private place(): Replacement | null {
+    this.followCaret();
+    return this.field.isConnected ? { field: this.field, point: this.caret } : this.findReplacement?.(this.field, this.caret) ?? null;
   }
 }
 

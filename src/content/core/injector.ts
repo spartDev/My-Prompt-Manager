@@ -416,7 +416,8 @@ export class PromptLibraryInjector {
    * as those typed once the selector shows: they are held out of the field (heldLetters.ts), for a second
    * at most, and the selector opens on them (My-Prompt-Manager-hlok). A user who does anything else in
    * the field, a space or a slash right after the `//` included, or clicks elsewhere, wants their text or
-   * that other field, not a selector that takes the focus from them: the opening is then dropped. Dropped,
+   * that other field, not a selector that takes the focus from them: the opening is then dropped. So does one
+   * who types in another field, a password for one, once ChatGPT has replaced the loading one. Dropped,
    * failed or closed by a cleanup, it gives the letters held to the field, before that action has its effect.
    * `removed` is called once the removal is over, whatever its outcome, before the Library is read.
    * `letter` is the key being handled, when that key made the `//` be read (listenForSelectorTrigger).
@@ -447,17 +448,19 @@ export class PromptLibraryInjector {
       if (dropped || !event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
-      if (event.type !== 'pointerdown' && field.isConnected && !event.composedPath().includes(field)) {
+      const here = letters.isTypedHere(event);
+      if (!here && field.isConnected && event.type !== 'pointerdown') {
         return;
       }
-      // Nothing opens over a field that left the page, but for ChatGPT's loading one: no letter is held for it
-      const held = holding && (field.isConnected || findReplacement !== null) && letters.hold(event);
-      // Text that comes with no key, and a key that goes up, are only heard to be held with the letters
-      if (!held && event.type !== 'beforeinput' && event.type !== 'keyup') {
+      if (here && holding && letters.hold(event)) {
+        return;
+      }
+      // In the field, text that comes with no key is only heard to be held with the letters before it
+      if (event.type !== 'beforeinput' || (!here && findReplacement)) {
         drop(event.type);
       }
     };
-    const actions = ['keydown', 'keyup', 'beforeinput', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
+    const actions = ['keydown', 'beforeinput', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
     const stop = (): void => {
       for (const type of actions) {
         page.removeEventListener(type, onUserAction, true);
@@ -485,6 +488,7 @@ export class PromptLibraryInjector {
           return;
         }
         await editorSettled(field);
+        letters.followCaret();
       } finally {
         removed();
       }

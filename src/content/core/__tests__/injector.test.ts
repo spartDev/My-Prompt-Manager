@@ -837,6 +837,65 @@ describe('PromptLibraryInjector', () => {
           expect(open).toHaveBeenCalledOnce();
         });
 
+        // ChatGPT's loading field, and the one it puts in its place
+        it.each<[string, (other: HTMLElement) => unknown]>([
+          ['a key', (other) => pressAsUser(other, 'p')],
+          ['an Enter', (other) => pressAsUser(other, 'Enter')],
+          ['text with no key', (other) => asUser(other, new InputEvent('beforeinput', { data: '🙂', inputType: 'insertText', bubbles: true, composed: true, cancelable: true }))],
+          ['a composed word', (other) => asUser(other, new Event('compositionstart', { bubbles: true, composed: true, cancelable: true }))],
+          ['a paste', (other) => asUser(other, new Event('paste', { bubbles: true, composed: true, cancelable: true }))],
+        ])('leaves %s to the password it is typed in once the field has left the page, and drops the opening', async (_what, goOn) => {
+          const { open, typeSlashes } = await listen();
+          open.mockReturnValue(new Promise(() => { /* still loading */ }));
+          (injector as any).state.hostname = 'chatgpt.com';
+          const { getPlatformByHostname } = await import('../../../config/platforms');
+          vi.mocked(getPlatformByHostname).mockReturnValue({ id: 'chatgpt' } as ReturnType<typeof getPlatformByHostname>);
+          mockTextarea.focus();
+          typeSlashes(mockTextarea);
+          // Marked once the slash is heard: on ChatGPT the window hears it, where these tests have no listener
+          mockTextarea.dataset.hasText = 'true';
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+          selector().close.mockClear();
+          written.mockClear();
+
+          pressAsUser(mockTextarea, 'h');
+          const next = addField();
+          next.dataset.hasText = 'true';
+          next.value = mockTextarea.value;
+          next.getClientRects = () => [new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList;
+          mockTextarea.remove();
+          next.focus();
+          // In the one in its place, or in none, the letters go on
+          expect([pressAsUser(next, 'i'), pressAsUser(document.body, '!')]).toEqual([false, false]);
+          expect(selector().close).not.toHaveBeenCalled();
+
+          document.body.append(elsewhere);
+          elsewhere.type = 'password';
+          elsewhere.focus();
+          try {
+            expect(goOn(elsewhere)).toBe(true);
+            expect(selector().close).toHaveBeenCalledWith(false);
+            expect(written.mock.calls).toEqual([['insertText', 'hi!']]);
+            expect(document.activeElement).toBe(elsewhere);
+            expect(pressAsUser(elsewhere, 'q')).toBe(true);
+          } finally {
+            vi.mocked(getPlatformByHostname).mockReturnValue(undefined);
+            elsewhere.remove();
+            elsewhere.type = 'text';
+          }
+        });
+
+        it('keeps the Enter held from the page until it is up, the opening dropped', async () => {
+          await typeOver();
+          pressAsUser(mockTextarea, 'h');
+          pressAsUser(mockTextarea, 'Enter', { code: 'Enter' });
+          pressAsUser(mockTextarea, 'Backspace');
+          expect(written).toHaveBeenCalledOnce();
+
+          const up = () => asUser(mockTextarea, new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, composed: true, cancelable: true }));
+          expect([pressAsUser(mockTextarea, 'Enter', { code: 'Enter', repeat: true }), up(), up()]).toEqual([false, false, true]);
+        });
+
         // Its limit, one second, on the real clock
         it('gives them to the field after a second, and holds no more', async () => {
           await typeOver();

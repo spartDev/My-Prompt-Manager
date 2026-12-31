@@ -629,49 +629,133 @@ export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint):
   }
 }
 
+/** The element that has the focus, inside the open shadow roots of the page too, or null for none. */
+export function focusedElement(): HTMLElement | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
 /**
  * Types `text` in the input field where its caret is, at once, as the keys the user pressed would have:
  * the letters held while the Prompt selector opened (heldLetters.ts). Exactly as given, and before the
  * next key. The browser's editing command writes it, so the Platform's editor hears of it as of typing.
  *
  * That command writes where the focus is. When the page took the focus elsewhere, the field has it for
- * that moment, its caret at `point`, and it then goes back. A field that does not get the focus, or that
- * refuses the command, has the text written in it, then is told, as removeByCommand does.
+ * that moment, its caret at `point`, and what had it has it back, with its caret (borrowFocus). A field
+ * that does not get the focus, behind a modal dialog, or that refuses the command, is asked to write the
+ * text itself (writeByEditor), or has it written in it, then is told, as removeByCommand does.
  */
 export function typeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): void {
   const document = field.ownerDocument;
   const focused = (): boolean => field.contains(document.activeElement);
-  const before = focused() ? null : document.activeElement;
-  if (!focused()) {
-    field.focus({ preventScroll: true });
-    selectInsertionPoint(field, point);
-  }
-  // Not where a page that keeps the focus in its dialog has put it back: the text is not for that field
-  if (!(focused() && typeof document.execCommand === 'function' && document.execCommand('insertText', false, text))) {
-    writeAtCaret(field, text, point);
-  }
-  if (before instanceof HTMLElement && before !== document.body) {
-    before.focus({ preventScroll: true });
+  const type = (): void => {
+    if (!focused()) {
+      field.focus({ preventScroll: true });
+      if (focused()) {
+        selectInsertionPoint(field, point);
+      }
+    }
+    // Not where a page that keeps the focus in its dialog has it: the text is not for that field
+    if (!(focused() && typeof document.execCommand === 'function' && document.execCommand('insertText', false, text))
+      && !writeByEditor(field, text, point)) {
+      writeAtCaret(field, text, point);
+    }
+  };
+  const owner = focused() ? null : focusedElement();
+  if (owner) {
+    borrowFocus(field, owner, type);
+  } else {
+    type();
   }
 }
 
-/** typeAtCaret without the editing command. */
+/**
+ * Does `act`, which writes in `field` and may give it the focus, then gives `owner` the focus back, its caret
+ * where it was. The page does not hear of it: a popover that closes as it loses the focus would, for a focus that
+ * is back before the next key. Only a listener the page has on the window, in the capture phase, hears it.
+ */
+function borrowFocus(field: HTMLElement, owner: HTMLElement, act: () => void): void {
+  // A text control keeps its own caret, which in a password is not read
+  const caret = isTextControl(owner) ? null : insertionPointOf(owner);
+  /** Whether the moves are this function's. Between its two steps the page's script can go on, and make some of its own */
+  let ours = true;
+  const giveBack = (): void => {
+    ours = true;
+    // Out of the owner first: in a modal dialog it still has the focus, but the caret can be in the field
+    owner.blur();
+    owner.focus({ preventScroll: true });
+    if (caret) {
+      selectInsertionPoint(owner, caret);
+    }
+    ours = false;
+  };
+  const unheard = (event: Event): void => {
+    // The editor's own move is to the field
+    const ends = [event.target, (event as FocusEvent).relatedTarget];
+    if (ours || ends.some((end) => end instanceof Node && field.contains(end))) {
+      event.stopImmediatePropagation();
+    }
+  };
+  const moves = ['focus', 'focusin', 'blur', 'focusout'];
+  for (const type of moves) {
+    window.addEventListener(type, unheard, true);
+  }
+  act();
+  giveBack();
+  // Lexical draws its text in a microtask set as it is written, and takes the caret, so the focus, again
+  queueMicrotask(() => {
+    if (field.contains(document.activeElement) || (!isTextControl(field) && insertionPointOf(field) !== null)) {
+      giveBack();
+    }
+    for (const type of moves) {
+      window.removeEventListener(type, unheard, true);
+    }
+  });
+}
+
+/**
+ * Asks a Lexical editor to write `text`, as deleteTypedTriggerByEditor asks it to delete: it takes out of an empty
+ * paragraph a text it has not written. Returns whether it did; any other editor is not asked.
+ */
+function writeByEditor(field: HTMLElement, text: string, point: InsertionPoint): boolean {
+  if (!field.matches('[data-lexical-editor="true"]')) {
+    return false;
+  }
+  if (insertionPointOf(field) === null) {
+    selectInsertionPoint(field, point);
+  }
+  return !field.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true, composed: true }));
+}
+
+/** typeAtCaret without the editing command. The page's selection stays where it is when it is not in the field: another one has the caret. */
 function writeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): void {
   if (isTextControl(field)) {
     field.setRangeText(text, field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length, 'end');
   } else {
-    if (insertionPointOf(field) === null) {
-      selectInsertionPoint(field, point);
-    }
-    const selection = field.ownerDocument.getSelection();
-    const { focusNode: node, focusOffset: offset } = selection ?? { focusNode: null, focusOffset: 0 };
-    if (node instanceof Text) {
-      node.insertData(offset, text);
-      selection?.collapse(node, offset + text.length);
+    const own = insertionPointOf(field);
+    const kept = own ?? point;
+    let range: Range;
+    if (kept instanceof Range && field.contains(kept.endContainer)) {
+      range = kept.cloneRange();
     } else {
-      const written = field.ownerDocument.createTextNode(text);
-      selection?.getRangeAt(0).insertNode(written);
-      selection?.collapse(written, text.length);
+      range = field.ownerDocument.createRange();
+      range.selectNodeContents(field);
+    }
+    range.collapse(false);
+    const { endContainer: node, endOffset: offset } = range;
+    let written: Text;
+    if (node instanceof Text) {
+      written = node;
+      node.insertData(offset, text);
+    } else {
+      written = field.ownerDocument.createTextNode(text);
+      range.insertNode(written);
+    }
+    if (own) {
+      field.ownerDocument.getSelection()?.collapse(written, (written === node ? offset : 0) + text.length);
     }
   }
   field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));

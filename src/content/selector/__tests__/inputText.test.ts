@@ -1483,13 +1483,132 @@ describe('typeAtCaret', () => {
     const field = textarea('Hi ');
     const dialog = document.body.appendChild(document.createElement('textarea'));
     dialog.focus();
-    field.addEventListener('focus', () => { dialog.focus(); });
+    // Behind a modal dialog, nothing can have the focus
+    field.focus = () => { /* refused */ };
     const types = heard(field);
 
     typeAtCaret(field, 'you', { start: 3, end: 3 });
 
     expect([field.value, dialog.value, types]).toEqual(['Hi you', '', ['insertText']]);
     expect(document.activeElement).toBe(dialog);
+  });
+
+  it('leaves the selection of the page where it is when the field cannot have the focus', () => {
+    withEditingCommand();
+    const [field, read] = [editable('<p>Hi there</p>'), document.body.appendChild(document.createElement('p'))];
+    field.focus = () => { /* refused */ };
+    read.textContent = 'a text';
+    const point = document.createRange();
+    point.setStart(field.querySelector('p')?.firstChild as Text, 3);
+    document.getSelection()?.setBaseAndExtent(read.firstChild as Text, 0, read.firstChild as Text, 6);
+
+    typeAtCaret(field, 'you', point);
+
+    expect([field.textContent, document.getSelection()?.toString()]).toEqual(['Hi youthere', 'a text']);
+  });
+
+  it('has a Lexical editor behind a modal dialog write the text itself, at the point; no other editor is asked', () => {
+    withEditingCommand();
+    for (const lexical of [true, false]) {
+      const field = editable('<p>Hi there</p>');
+      if (lexical) { field.setAttribute('data-lexical-editor', 'true'); }
+      field.focus = () => { /* refused */ };
+      const asked: unknown[] = [];
+      field.addEventListener('beforeinput', (event) => {
+        asked.push([event.inputType, event.data, textBeforeCaret(field)]);
+        event.preventDefault();
+      });
+      const point = document.createRange();
+      point.setStart(field.querySelector('p')?.firstChild as Text, 3);
+
+      typeAtCaret(field, 'you', point);
+
+      expect([field.textContent, asked]).toEqual(lexical ? ['Hi there', [['insertText', 'you', 'Hi ']]] : ['Hi youthere', []]);
+      field.remove();
+    }
+  });
+
+  describe('while the page has given another control the focus', () => {
+    const MOVES = ['focus', 'focusin', 'blur', 'focusout'];
+
+    it('does not let the page hear the focus come and go; it hears the next move', async () => {
+      withEditingCommand();
+      const field = textarea('Hi ');
+      const popover = document.body.appendChild(document.createElement('input'));
+      popover.focus();
+      const page = vi.fn((event: Event) => event.type);
+      for (const type of MOVES) {
+        document.addEventListener(type, page, true);
+      }
+      try {
+        typeAtCaret(field, 'you', { start: 3, end: 3 });
+        expect([field.value, document.activeElement === popover, page.mock.calls.length]).toEqual(['Hi you', true, 0]);
+        // The script of the page that made the letters go back goes on, and moves the focus itself
+        textarea('').focus();
+        expect(page.mock.calls.map(([event]) => event.type)).toEqual(expect.arrayContaining(['blur', 'focus']));
+
+        popover.focus();
+        await Promise.resolve();
+        page.mockClear();
+        field.focus();
+        expect(page).toHaveBeenCalled();
+      } finally {
+        for (const type of MOVES) {
+          document.removeEventListener(type, page, true);
+        }
+      }
+    });
+
+    it('gives another editor its caret back, in the middle of its text', () => {
+      const [field, other] = [editable('<p>Hi there</p>'), editable('abcdef')];
+      field.tabIndex = 0;
+      other.tabIndex = 0;
+      const point = document.createRange();
+      point.setStart(field.querySelector('p')?.firstChild as Text, 3);
+      other.focus();
+      document.getSelection()?.collapse(other.firstChild, 3);
+
+      typeAtCaret(field, 'you', point);
+
+      expect([field.textContent, document.activeElement === other, textBeforeCaret(other)]).toEqual(['Hi youthere', true, 'abc']);
+    });
+
+    // As Lexical does, which draws its text in a microtask
+    it('gives the focus back again when the editor takes it as it draws its text, before the next key', async () => {
+      const field = editable('<p>Hi </p>');
+      field.tabIndex = 0;
+      const password = document.body.appendChild(document.createElement('input'));
+      password.type = 'password';
+      password.focus();
+      const left = vi.fn();
+      password.addEventListener('blur', left);
+      // Behind a modal dialog, the caret alone goes to the field
+      for (const draw of [() => { field.focus(); }, () => { document.getSelection()?.collapse(field.firstChild, 0); }]) {
+        document.execCommand = () => {
+          queueMicrotask(draw);
+          return true;
+        };
+
+        typeAtCaret(field, 'you', null);
+        await Promise.resolve();
+
+        expect([document.activeElement === password, left.mock.calls.length]).toEqual([true, 0]);
+      }
+    });
+
+    it('gives it back inside a component of the page', () => {
+      withEditingCommand();
+      const field = textarea('Hi ');
+      const host = document.body.appendChild(document.createElement('div'));
+      const inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('input'));
+      inner.focus();
+      const back = vi.spyOn(inner, 'focus');
+
+      typeAtCaret(field, 'you', { start: 3, end: 3 });
+
+      expect(field.value).toBe('Hi you');
+      expect(back).toHaveBeenCalled();
+    });
   });
 
   it.each([

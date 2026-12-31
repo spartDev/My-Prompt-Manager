@@ -344,6 +344,39 @@ describe('PromptSelectorController', () => {
       expect(field.value).toBe('Draft su');
     });
 
+    /** An Enter pressed `ago` ms ago that Chrome handles now, in `target`. Returns whether the page has it */
+    const enterPressed = (ago: number, target: HTMLElement): boolean => {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, composed: true, cancelable: true });
+      Object.defineProperties(event, { isTrusted: { value: true }, timeStamp: { value: performance.now() - ago } });
+      return target.dispatchEvent(event);
+    };
+
+    it.each([
+      ['presses the Prompts button', () => { controller.toggle(field, button); }],
+      ['takes the selector out', () => { document.getElementById(SELECTOR_HOST_ID)?.remove(); }],
+    ])('keeps the Enter that waits from the page when it %s as it opens, not the next one', async (_what, close) => {
+      await controller.open(field, button, null, () => '');
+      close();
+      await Promise.resolve();
+      expect(controller.isOpen).toBe(false);
+
+      const other = document.body.appendChild(document.createElement('input'));
+      expect([enterPressed(1000, other), enterPressed(1000, field), enterPressed(-1000, field)]).toEqual([true, false, true]);
+      other.remove();
+    });
+
+    it('leaves the page the Enter that waits when the user has closed it, or the page later', async () => {
+      await controller.open(field, button, null, () => '');
+      press('Escape');
+      expect([controller.isOpen, enterPressed(1000, field)]).toEqual([false, true]);
+      await closed();
+
+      await controller.open(field, button, null, () => '');
+      await pageIsDone();
+      controller.toggle(field, button);
+      expect([controller.isOpen, enterPressed(1000, field)]).toEqual([false, true]);
+    });
+
     it('gives the input field what the search holds by then, letters typed in it included', async () => {
       await controller.open(field, button, null, () => 'su');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;

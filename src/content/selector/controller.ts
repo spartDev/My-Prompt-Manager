@@ -18,8 +18,9 @@ import { debug, error as logError } from '../utils/logger';
 import { ThemeManager } from '../utils/theme-manager';
 
 import { loadSelectorFont } from './font';
+import { keepWaitingEnter } from './heldLetters';
 import type { FieldBox } from './InsertionFeedback';
-import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind, typeAtCaret } from './inputText';
+import { focusAtEnd, focusedElement, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind, typeAtCaret } from './inputText';
 import type { FindReplacement } from './loadingField';
 import { DURATION, prefersReducedMotion } from './motion';
 import { type AnchorRect, chooseSide, computePlacement, type Side } from './position';
@@ -107,15 +108,6 @@ interface Feedback {
 const boxOf = (target: HTMLElement): FieldBox => {
   const rect = target.getBoundingClientRect();
   return { top: rect.top, left: rect.left, width: rect.width, height: rect.height, radius: window.getComputedStyle(target).borderRadius };
-};
-
-/** The element that has the focus, inside the open shadow roots of the page too, or null for none. */
-const focusedElement = (): HTMLElement | null => {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active instanceof HTMLElement && active !== document.body ? active : null;
 };
 
 export class PromptSelectorController {
@@ -374,6 +366,8 @@ export class PromptSelectorController {
     }
     // Closed again while it closes: a focus already given back, or left to the user, is not taken back
     this.session.restoreFocus &&= restoreFocus;
+    // By the page, or a click: Escape and the Close button go to the store
+    this.keepEnterFromPage(this.session);
     this.store.dispatch({ type: 'close' });
   }
 
@@ -664,6 +658,14 @@ export class PromptSelectorController {
     }
   }
 
+  /** Closed by the page as it opens, the selector still has the Enter that waits: the user pressed it for a Prompt. */
+  private keepEnterFromPage(session: OpenSession): void {
+    if (session.entering) {
+      // Read at each key: the field can be replaced meanwhile (follow)
+      keepWaitingEnter((event) => event.composedPath().includes(session.target));
+    }
+  }
+
   /**
    * Gives the focus back, once: to the input field, with the caret it had when the selector opened,
    * or to another control when the field takes no Prompt (focusField).
@@ -754,6 +756,9 @@ export class PromptSelectorController {
 
     const { library, pending, query } = this.store.getState();
 
+    if (!pending) {
+      this.keepEnterFromPage(session);
+    }
     this.session = null;
     session.teardown();
     this.store.dispatch({ type: 'close' });

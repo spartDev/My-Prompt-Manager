@@ -7,7 +7,7 @@
  * it does not open, the field has them back, in order and before anything else.
  */
 
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, CDPSession, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { contentScriptWorld } from '../fixtures/content-script-world';
@@ -57,6 +57,31 @@ const typeSlashesThen = async (page: Page, platform: Fixture, keys: () => Promis
   await typeHeld(page, () => page.keyboard.type('//'), keys);
 };
 
+/** The Library never answers: the opening ends another way */
+const silenceLibrary = async (page: Page, extensionId: string): Promise<void> => {
+  await (await contentScriptWorld(page, extensionId)).evaluate('chrome.storage.local.get = () => { /* never answers */ };');
+};
+
+/** The Library answers once the function this returns is called */
+const holdLibrary = async (page: Page, extensionId: string): Promise<() => Promise<unknown>> => {
+  const world = await contentScriptWorld(page, extensionId);
+  await world.evaluate(`{
+    const area = chrome.storage.local;
+    const get = area.get.bind(area);
+    const asked = [];
+    area.get = (keys, done) => { asked.push(() => { get(keys, done); }); };
+    globalThis.__readLibrary = () => { area.get = get; for (const read of asked) { read(); } };
+  }`);
+  return () => world.evaluate('__readLibrary()');
+};
+
+/** The keys the page hears go up from now on */
+const keysUp = (page: Page) => page.evaluateHandle(() => {
+  const heard: string[] = [];
+  document.addEventListener('keyup', (event) => { heard.push(event.key); });
+  return heard;
+});
+
 /** The selector does not show, now or a moment later, and what is typed next goes on in the field */
 const expectStillInField = async (page: Page, platform: Fixture, text: string): Promise<void> => {
   await expect.poll(() => draft(page, platform)).toBe(text);
@@ -105,11 +130,7 @@ test.describe('Letters typed fast after the // are the search', () => {
     test(`${platform}: Enter then inserts the Prompt they find, and an Enter typed with them sends nothing`, async ({ context, storage }) => {
       const { page, cdp } = await openDraft(context, storage, platform);
       // Some sites send as the key goes up
-      const ups = await page.evaluateHandle(() => {
-        const heard: string[] = [];
-        document.addEventListener('keyup', (event) => { heard.push(event.key); });
-        return heard;
-      });
+      const ups = await keysUp(page);
       await typeSlashesThen(page, platform, () => [...typeLetters(cdp, 'summar'), ...pressKey(cdp, 'Enter')]);
       await expect(search(page)).toHaveValue('summar');
       await page.keyboard.press('Enter');
@@ -199,8 +220,7 @@ test.describe('A user who goes on in the field has the letters there', () => {
 
     test(`${platform}: after a second with no selector, all at once`, async ({ context, storage, extensionId }) => {
       const { page, cdp } = await openDraft(context, storage, platform);
-      const world = await contentScriptWorld(page, extensionId);
-      await world.evaluate('chrome.storage.local.get = () => { /* never answers */ };');
+      await silenceLibrary(page, extensionId);
       const pressed = Date.now();
       await typeAtPace(cdp, '//summ', 30);
       await expect.poll(() => draft(page, platform)).toBe('Hi summ');
@@ -239,25 +259,46 @@ test.describe('A user who goes on in the field has the letters there', () => {
     await expectStillInField(page, 'copilot', 'Hi //summ');
   });
 
-  test('a page that takes the focus meanwhile keeps it, and the letters are in the field', async ({ context, storage, extensionId }) => {
-    for (const platform of ['copilot', 'claude'] as const) {
-      const { page, cdp } = await openDraft(context, storage, platform);
-      const world = await contentScriptWorld(page, extensionId);
-      await world.evaluate('chrome.storage.local.get = () => { /* never answers */ };');
-      await page.evaluate(() => {
-        const box = document.body.appendChild(document.createElement('input'));
-        box.id = 'dialog';
-        let letters = 0;
-        window.addEventListener('keyup', (event) => { if (event.key !== '/' && ++letters === 4) { box.focus(); } }, true);
+  // Typed there with the browser's editing command, the letters need the focus for a moment: the page does not notice
+  for (const [what, html, modal, start] of [
+    ['a field', '<input id="taker" value="abcdef">', false, 'Hi '],
+    ['a modal dialog', '<dialog open><input id="taker" value="abcdef"></dialog>', true, 'Hi '],
+    ['a modal dialog', '<dialog open><input id="taker" value="abcdef"></dialog>', true, ''],
+    ['a popover that closes as it loses the focus', '<dialog open><input id="taker" value="abcdef"></dialog>', false, 'Hi '],
+    ['another editor', '<div id="taker" contenteditable="true">abcdef</div>', false, 'Hi '],
+  ] as const) {
+    for (const platform of FIELDS) {
+      test(`${platform}, "${start}//summ": the page moves the focus to ${what}, which keeps it with its caret`, async ({ context, storage }) => {
+        const { page, cdp } = await openDraft(context, storage, platform, start);
+        await page.evaluate(([markup, isModal]) => {
+          let letters = 0;
+          window.addEventListener('keyup', (event) => {
+            if (event.key === '/' || ++letters !== 4) { return; }
+            document.body.insertAdjacentHTML('beforeend', markup);
+            const dialog = document.querySelector('dialog');
+            if (isModal) { dialog?.close(); dialog?.showModal(); }
+            dialog?.addEventListener('focusout', () => { dialog.close(); });
+            const taker = document.querySelector<HTMLElement>('#taker');
+            taker?.focus();
+            if (taker instanceof HTMLInputElement) { taker.setSelectionRange(3, 3); } else { getSelection()?.collapse(taker?.firstChild ?? null, 3); }
+            // The opening is cancelled
+            document.querySelector<HTMLElement>('.prompt-library-pill')?.click();
+          }, true);
+        }, [html, modal] as const);
+        await typeSlashesThen(page, platform, () => typeLetters(cdp, 'summ'));
+        await expect.poll(() => draft(page, platform)).toBe(`${start}summ`);
+        await expect(page.locator('#taker')).toBeFocused();
+        await page.keyboard.type('X');
+        expect(await page.locator('#taker').evaluate((taker) => taker instanceof HTMLInputElement ? taker.value : taker.textContent)).toBe('abcXdef');
+        // The editor has them, not the page alone: it draws its text again as the user goes on
+        await page.waitForTimeout(200);
+        await page.evaluate(() => { document.querySelector('dialog')?.remove(); document.querySelector('#taker')?.remove(); });
+        await page.locator(PLATFORM_FIELD[platform]).click();
+        await page.keyboard.type('.');
+        expect(await draft(page, platform)).toBe(`${start}summ.`);
       });
-      await typeAtPace(cdp, '//summ', 30);
-      await expect(page.locator('#dialog')).toBeFocused();
-      await expect.poll(() => draft(page, platform)).toBe('Hi summ');
-      await expect(page.locator('#dialog')).toBeFocused();
-      await expect(page.locator('#dialog')).toHaveValue('');
-      await page.close();
     }
-  });
+  }
 
   test('a field the page replaces meanwhile: the letters are in the one that has the focus', async ({ context, storage }) => {
     const { page, cdp } = await openDraft(context, storage, 'copilot');
@@ -308,12 +349,100 @@ test.describe('Letters typed fast after the //, in ChatGPT as it loads', () => {
 
   test('its editor comes and the selector does not: the letters are in the editor', async ({ context, storage, extensionId }) => {
     const { page, cdp } = await openLoading(context, storage, 100);
-    const world = await contentScriptWorld(page, extensionId);
-    await world.evaluate('chrome.storage.local.get = () => { /* never answers */ };');
+    await silenceLibrary(page, extensionId);
     await typeAtPace(cdp, 'Hi //summ', 30);
     await expect.poll(() => text(page)).toBe('Hi summ');
     await expect(page.locator(FIELD)).toHaveAttribute('contenteditable', 'true');
     await expect(promptSelector(page)).toBeHidden();
+  });
+
+  test.describe('the focus is in another field once its editor is there', () => {
+    const FIELDS_ELSEWHERE = [
+      ['a password in a dialog', '<dialog><input id="other" type="password"></dialog>'],
+      ['a text field', '<input id="other">'],
+      ['another editor', '<div id="other" contenteditable="true"></div>'],
+    ] as const;
+    /** What the user does there, and what the field then holds */
+    const ACTIONS: readonly (readonly [what: string, act: (cdp: CDPSession) => Promise<unknown>, then: string])[] = [
+      ['the keys', (cdp) => typeAtPace(cdp, 'pass', 10), 'pass'],
+      ['the text that comes with no key', (cdp) => cdp.send('Input.insertText', { text: '🙂' }), '🙂'],
+      ['the paste', (cdp) => Promise.all(pressPaste(cdp)), 'PASTED'],
+      ['the composed word', async (cdp) => {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'y', code: 'KeyY', windowsVirtualKeyCode: 229 });
+        await cdp.send('Input.imeSetComposition', { text: 'や', selectionStart: 1, selectionEnd: 1 });
+        await cdp.send('Input.insertText', { text: '約' });
+      }, '約'],
+    ];
+    for (const [other, html] of FIELDS_ELSEWHERE) {
+      for (const [what, act, then] of ACTIONS) {
+        for (const before of ['', 'su']) {
+          test(`${other} has ${what}${before && `, and the draft the "${before}" typed before`}`, async ({ context, storage, extensionId }) => {
+            const { page, cdp } = await openLoading(context, storage, 40);
+            await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+            await page.evaluate(() => navigator.clipboard.writeText('PASTED'));
+            const readLibrary = await holdLibrary(page, extensionId);
+            await typeAtPace(cdp, `Hi //${before}`, 30);
+            await expect(page.locator(FIELD)).toHaveAttribute('contenteditable', 'true');
+            await page.evaluate((markup) => {
+              document.body.insertAdjacentHTML('beforeend', markup);
+              document.querySelector('dialog')?.showModal();
+              document.querySelector<HTMLElement>('#other')?.focus();
+            }, html);
+            await act(cdp);
+            await readLibrary();
+            await page.waitForTimeout(300);
+            await expect(promptSelector(page)).toBeHidden();
+            await expect(page.locator('#other')).toBeFocused();
+            expect(await page.locator('#other').evaluate((field) => field instanceof HTMLInputElement ? field.value : field.textContent)).toBe(then);
+            expect((await text(page)).trimEnd()).toBe(`Hi ${before}`.trimEnd());
+          });
+        }
+      }
+    }
+  });
+});
+
+// Some sites send as Enter goes up; and it repeats, held down for long
+test.describe('An Enter held with the letters, still down once the opening is over', () => {
+  const enter = (cdp: CDPSession, type: 'keyDown' | 'keyUp', autoRepeat = false) =>
+    cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat, ...(type === 'keyDown' && { text: '\r' }) });
+  const removeSelector = (page: Page) => page.evaluate(() => {
+    new MutationObserver((_records, observer) => {
+      const host = document.getElementById('mpm-prompt-selector');
+      if (host) { observer.disconnect(); host.remove(); }
+    }).observe(document.body, { childList: true });
+  });
+
+  for (const how of ['another key drops the opening', 'the second is over', 'the page takes the selector out'] as const) {
+    test(`${how}: the page hears it neither repeat nor go up, and hears the next one`, async ({ context, storage, extensionId }) => {
+      const { page, cdp } = await openDraft(context, storage, 'copilot');
+      const ups = await keysUp(page);
+      await (how === 'the page takes the selector out' ? removeSelector(page) : silenceLibrary(page, extensionId));
+      await typeSlashesThen(page, 'copilot', () => [...typeLetters(cdp, 'summ'), enter(cdp, 'keyDown')]);
+      if (how === 'another key drops the opening') { await Promise.all(pressKey(cdp, 'ArrowLeft')); }
+      await expect.poll(() => draft(page, 'copilot')).toBe('Hi summ');
+      await enter(cdp, 'keyDown', true);
+      await enter(cdp, 'keyUp');
+      expect([await enterKeys(page), await draft(page, 'copilot')]).toEqual([0, 'Hi summ']);
+      expect(await ups.jsonValue()).not.toContain('Enter');
+
+      await Promise.all(pressKey(cdp, 'Enter'));
+      expect(await enterKeys(page)).toBe(1);
+      expect(await ups.jsonValue()).toContain('Enter');
+    });
+  }
+
+  test('the selector shows: it inserts nothing until Enter is pressed again', async ({ context, storage }) => {
+    const { page, cdp } = await openDraft(context, storage, 'copilot');
+    await typeSlashesThen(page, 'copilot', () => [...typeLetters(cdp, 'summ'), enter(cdp, 'keyDown')]);
+    await expect(search(page)).toBeFocused();
+    await enter(cdp, 'keyDown', true);
+    await enter(cdp, 'keyUp');
+    await expect(search(page)).toHaveValue('summ');
+    expect(await draft(page, 'copilot')).toBe('Hi ');
+    await Promise.all(pressKey(cdp, 'Enter'));
+    await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+    expect(await enterKeys(page)).toBe(0);
   });
 });
 
@@ -331,29 +460,35 @@ test.describe('A page that closes the Prompt selector as it opens', () => {
   for (const closing of ['presses the Prompts button', 'takes the selector out'] as const) {
     for (const when of ['at once', 'in a promise', 'in a task'] as const) {
       for (const platform of ['copilot', 'claude', 'perplexity-editor'] as const) {
-        test(`${platform}: it ${closing} ${when}, and the letters are in the field, with those typed next`, async ({ context, storage }) => {
-          const { page, cdp } = await openDraft(context, storage, platform);
-          const closed = page.evaluate(([way, moment]) => new Promise<void>((resolve) => {
-            const close = (): void => {
-              if (way === 'takes the selector out') {
-                document.getElementById('mpm-prompt-selector')?.remove();
-              } else {
-                document.querySelector<HTMLElement>('.prompt-library-pill')?.click();
-              }
-              resolve();
-            };
-            new MutationObserver((_records, observer) => {
-              if (!document.getElementById('mpm-prompt-selector')) { return; }
-              observer.disconnect();
-              if (moment === 'at once') { close(); }
-              if (moment === 'in a promise') { void Promise.resolve().then(close); }
-              if (moment === 'in a task') { setTimeout(close, 0); }
-            }).observe(document.body, { childList: true });
-          }), [closing, when] as const);
-          await typeSlashesThen(page, platform, () => typeLetters(cdp, 'summ'));
-          await closed;
-          await expectStillInField(page, platform, 'Hi summ');
-        });
+        for (const keys of ['held', 'waiting'] as const) {
+          test(`${platform}: it ${closing} ${when}, ${keys === 'held' ? 'the letters and Enter held' : 'letters and Enter waiting'}: the letters are in the field, and nothing is sent`, async ({ context, storage }) => {
+            const { page, cdp } = await openDraft(context, storage, platform);
+            const ups = await keysUp(page);
+            const closed = page.evaluate(([way, moment, holds]) => new Promise<void>((resolve) => {
+              const close = (): void => {
+                if (holds) { (window as unknown as HeldWindow).__holdPage(); }
+                if (way === 'takes the selector out') {
+                  document.getElementById('mpm-prompt-selector')?.remove();
+                } else {
+                  document.querySelector<HTMLElement>('.prompt-library-pill')?.click();
+                }
+                resolve();
+              };
+              new MutationObserver((_records, observer) => {
+                if (!document.getElementById('mpm-prompt-selector')) { return; }
+                observer.disconnect();
+                if (moment === 'at once') { close(); }
+                if (moment === 'in a promise') { void Promise.resolve().then(close); }
+                if (moment === 'in a task') { setTimeout(close, 0); }
+              }).observe(document.body, { childList: true });
+            }), [closing, when, keys === 'waiting'] as const);
+            const typed = () => [...typeLetters(cdp, 'summ'), ...pressKey(cdp, 'Enter')];
+            await (keys === 'held' ? typeSlashesThen(page, platform, typed) : typeHeld(page, () => page.keyboard.type('//'), typed));
+            await closed;
+            await expectStillInField(page, platform, 'Hi summ');
+            expect(await ups.jsonValue()).not.toContain('Enter');
+          });
+        }
       }
     }
   }
