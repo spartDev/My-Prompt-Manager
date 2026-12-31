@@ -1,12 +1,14 @@
 import { type FC, type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import { listKeys } from '../../utils/listKeys';
+
 import { PickerFill } from './PickerFill';
-import { PickerList, rowId } from './PickerList';
+import { PickerList } from './PickerList';
 import { PickerTabs } from './PickerTabs';
 import type { Placement } from './position';
 import { type TabKey, tabsOf } from './selectorData';
 import { keyTransition } from './selectorKeys';
-import { chosenPrompt, listedPrompts, type SelectorState, type SelectorStore } from './selectorMachine';
+import { listedPrompts, type SelectorState, type SelectorStore } from './selectorMachine';
 
 export interface PickerPopoverProps {
   store: SelectorStore;
@@ -51,6 +53,12 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
     () => new Map(state.library.categories.flatMap((category) => (category.color === undefined ? [] : [[category.name, category.color] as const]))),
     [state.library]
   );
+  // The key of each Prompt's row, its own even where two Prompts share an id (listKeys, My-Prompt-Manager-vfly). Ranked
+  // in the Library, not in the list: a search or a tab that leaves one out never gives its row to the other
+  const rowKeys = useMemo(() => {
+    const keys = listKeys(state.library.prompts.map((prompt) => prompt.id));
+    return new Map(state.library.prompts.map((prompt, at) => [prompt, keys[at]]));
+  }, [state.library]);
 
   const searching = state.query !== '';
 
@@ -68,10 +76,10 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
   }
 
   const prompts = listedPrompts(state);
+  // The DOM id of each row, which aria-activedescendant names; the Prompts listed are the Library's own objects
+  const rowIds = prompts.map((prompt) => `${listId}-${rowKeys.get(prompt) ?? prompt.id}`);
   // The Prompt whose Variables are being filled in; it stays shown while the selector closes from that step
-  const filling = chosenPrompt(state);
-  const selectedPrompt = prompts.at(state.index);
-  const selectedRowId = selectedPrompt ? rowId(listId, selectedPrompt.id) : undefined;
+  const filling = state.prompt;
 
   /** Keys of the whole dialog: Tab stays inside it, a focused button keeps Enter and Space, the rest follows the keyboard rules. */
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -162,7 +170,7 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
               aria-label="Search prompts"
               aria-expanded="true"
               aria-controls={listId}
-              aria-activedescendant={selectedRowId}
+              aria-activedescendant={rowIds.at(state.index)}
               aria-autocomplete="list"
               autoComplete="off"
               spellCheck={false}
@@ -181,6 +189,7 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
           <PickerList
             id={listId}
             prompts={prompts}
+            rowIds={rowIds}
             index={state.index}
             listKey={searching ? 'search' : state.tab}
             query={state.query}
