@@ -268,7 +268,7 @@ describe('The content script on a page left while it starts', () => {
     const prompt = { id: 'p1', title: 'Summarize', content: 'Summarize this thread.', category: 'Uncategorized', createdAt: 1, updatedAt: 1 };
     const { selector } = script().getInstance() as { selector: { insert(...args: unknown[]): Promise<void> } };
     // Claude's strategy waits 50 ms before it writes
-    const inserting = selector.insert(prompt, { promptId: prompt.id, values: null }, { target: field, trigger: null, focusBefore: null, point: null }, false);
+    const inserting = selector.insert({ prompt, values: null }, { bearers: 1, rank: 0, createdAt: prompt.createdAt }, { target: field, trigger: null, focusBefore: null, point: null }, false);
     await vi.advanceTimersByTimeAsync(20);
 
     // In the back/forward cache the page's timers stand still

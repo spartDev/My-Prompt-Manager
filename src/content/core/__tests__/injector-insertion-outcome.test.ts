@@ -9,6 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { PromptIdAsRead } from '../../../types/index';
 import { readInputText } from '../../selector/inputText';
 import type { Prompt } from '../../types/index';
 import { PromptLibraryInjector } from '../injector';
@@ -28,11 +29,11 @@ vi.mock('../../ui/element-factory', () => {
 
 // The Prompt selector's controller, replaced by a recorder of the callbacks the injector gives it
 const selectorMock = vi.hoisted(() => ({
-  instances: [] as { callbacks: { insert: (prompt: Prompt, content: string, target: HTMLElement) => Promise<boolean> } }[]
+  instances: [] as { callbacks: { insert: (prompt: Prompt, content: string, target: HTMLElement, asRead: PromptIdAsRead) => Promise<boolean> } }[]
 }));
 
 vi.mock('../../selector/controller', () => ({
-  PromptSelectorController: vi.fn(function(callbacks: { insert: (prompt: Prompt, content: string, target: HTMLElement) => Promise<boolean> }) {
+  PromptSelectorController: vi.fn(function(callbacks: { insert: (prompt: Prompt, content: string, target: HTMLElement, asRead: PromptIdAsRead) => Promise<boolean> }) {
     const instance = { callbacks, followFocus: vi.fn(), forgetFocus: vi.fn(), toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
@@ -94,6 +95,9 @@ const prompt: Prompt = {
   createdAt: 1, updatedAt: 1, usageCount: 0, lastUsedAt: 1
 };
 
+/** What the selector's read says of its id, which no other Prompt bears */
+const asRead: PromptIdAsRead = { bearers: 1, rank: 0, createdAt: 1 };
+
 /** The messages that reported a use of the Prompt to the background */
 const usesReported = (): unknown[] =>
   vi.mocked(chrome.runtime.sendMessage).mock.calls
@@ -104,7 +108,7 @@ describe('PromptLibraryInjector on a page that is no Platform: the use follows w
   let injector: PromptLibraryInjector;
   let field: HTMLElement;
   const insert = (target: HTMLElement): Promise<boolean> =>
-    (selectorMock.instances.at(-1) as (typeof selectorMock.instances)[number]).callbacks.insert(prompt, prompt.content, target);
+    (selectorMock.instances.at(-1) as (typeof selectorMock.instances)[number]).callbacks.insert(prompt, prompt.content, target, asRead);
 
   beforeEach(async () => {
     selectorMock.instances.length = 0;
@@ -142,7 +146,7 @@ describe('PromptLibraryInjector on a page that is no Platform: the use follows w
 
     expect(readInputText(field)).toBe(prompt.content);
     expect(usesReported()).toEqual([
-      { type: 'PROMPT_USAGE_INCREMENT', data: { promptId: 'review', platform: 'notes.example', categoryId: 'Writing' } }
+      { type: 'PROMPT_USAGE_INCREMENT', data: { promptId: 'review', platform: 'notes.example', categoryId: 'Writing', asRead } }
     ]);
   });
 });
