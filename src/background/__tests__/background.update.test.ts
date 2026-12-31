@@ -323,14 +323,14 @@ describe('background: the content script in the open tabs of the Platforms, on i
     expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh/i);
   });
 
-  // A Platform tab not loaded yet fails the injector's test of the tab, and within 10s of the worker's
+  // A Platform tab with no page that stays fails the injector's test of the tab, and within 10s of the worker's
   // start, as an install always is, the injector classes that as a tab orphaned by an update: the log
   // gives the tab's state and what failed, never the advice a click on such a tab shows
   const DISCARDED_CLAUDE_TAB = { id: 7, url: 'https://claude.ai/new', status: 'unloaded', discarded: true } as chrome.tabs.Tab;
-  const LOADING_CHATGPT_TAB = { id: 8, url: 'https://chatgpt.com/', status: 'loading', discarded: false } as chrome.tabs.Tab;
+  const LEAVING_CHATGPT_TAB = { id: 8, url: 'https://chatgpt.com/', status: 'loading', pendingUrl: 'https://chatgpt.com/c/1', discarded: false } as chrome.tabs.Tab;
 
-  it.each(LOG_CASES)("'%s' logs a tab Memory Saver discarded and one still loading with their state and what failed, never as reloaded or orphaned", async (reason, details) => {
-    openTabs([DISCARDED_CLAUDE_TAB, LOADING_CHATGPT_TAB]);
+  it.each(LOG_CASES)("'%s' logs a tab Memory Saver discarded and one leaving for another page with their state and what failed, never as reloaded or orphaned", async (reason, details) => {
+    openTabs([DISCARDED_CLAUDE_TAB, LEAVING_CHATGPT_TAB]);
     const { onInstalled, Logger } = await loadBackground();
 
     onInstalled(details);
@@ -342,12 +342,23 @@ describe('background: the content script in the open tabs of the Platforms, on i
         totalTabs: 2,
         failedTabs: [
           { tabId: DISCARDED_CLAUDE_TAB.id, hostname: 'claude.ai', status: 'unloaded', discarded: true, cause: `Cannot inject into tab ${String(DISCARDED_CLAUDE_TAB.id)} for claude.ai - tab access denied` },
-          { tabId: LOADING_CHATGPT_TAB.id, hostname: 'chatgpt.com', status: 'loading', discarded: false, cause: `Cannot inject into tab ${String(LOADING_CHATGPT_TAB.id)} for chatgpt.com - tab access denied` }
+          { tabId: LEAVING_CHATGPT_TAB.id, hostname: 'chatgpt.com', status: 'loading', discarded: false, cause: `Cannot inject into tab ${String(LEAVING_CHATGPT_TAB.id)} for chatgpt.com - tab access denied` }
         ]
       });
     });
     expect(injectedTabs()).toEqual([]);
     expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh|reload/i);
+  });
+
+  it.each(LOG_CASES)("'%s' gives the content script to a tab whose page still loads a frame it added, and logs no failure", async (_reason, details) => {
+    const loadingAFrame = { ...CHATGPT_TAB, status: 'loading' } as chrome.tabs.Tab;
+    openTabs([loadingAFrame]);
+    const { onInstalled, Logger } = await loadBackground();
+
+    onInstalled(details);
+
+    await vi.waitFor(() => { expect(injectedTabs()).toEqual([loadingAFrame.id]); });
+    expect(Logger.warn).not.toHaveBeenCalled();
   });
 
   /**
@@ -407,8 +418,36 @@ describe('background: the content script in the open tabs of the Platforms, on i
       expect(Logger.warn).not.toHaveBeenCalled();
     });
 
+    // Past the bound of a page probe (PAGE_PROBE_TIMEOUT_MS) its first attempt has ended as failed: the
+    // log waits for the one its late answer starts, and tells what the tab has in the end
+    it.each(LOG_CASES)("'%s' logs it as ready when it answers past the bound of a probe, within the 10 s", async (reason, details) => {
+      openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+      const letItAnswer = holdTheClaudeTab();
+      const { onInstalled, Logger } = await loadBackground();
+      vi.useFakeTimers();
+      try {
+        onInstalled(details);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id]);
+        expect(Logger.warn).not.toHaveBeenCalled();
+        letItAnswer();
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id, CLAUDE_TAB.id]);
+        expect(Logger.info).toHaveBeenCalledWith(`Content script ready in 2 open tabs after extension ${reason}`, {
+          component: 'ContentScriptInjector',
+          totalTabs: 2
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(Logger.warn).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(LOG_CASES)("'%s' logs it after 10 s, with every other tab that failed", async (reason, details) => {
-      openTabs([CLAUDE_TAB, CHATGPT_TAB, { ...LOADING_CHATGPT_TAB, id: 12 }]);
+      openTabs([CLAUDE_TAB, CHATGPT_TAB, { ...LEAVING_CHATGPT_TAB, id: 12 }]);
       holdTheClaudeTab();
       const { onInstalled, Logger } = await loadBackground();
       vi.useFakeTimers();

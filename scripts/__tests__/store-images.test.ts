@@ -550,7 +550,7 @@ describe('the seven images', () => {
     }
   });
 
-  it('name no Copilot while My-Prompt-Manager-1c88 is open, and name it as the owner wrote once it is shown again', () => {
+  it('name no Copilot until the owner shows it again (My-Prompt-Manager-1c88), and name it as the owner wrote once it is', () => {
     for (const { html } of images) {
       expect(textOf(html)).not.toContain('Copilot');
     }

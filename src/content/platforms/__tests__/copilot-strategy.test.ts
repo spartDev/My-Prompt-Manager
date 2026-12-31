@@ -83,6 +83,18 @@ describe('CopilotStrategy', () => {
       expect(newStrategy.canHandle(mockTextarea)).toBe(false);
       resetMockHostname();
     });
+
+    // copilot.microsoft.com answers 301 to copilot.com (ticket My-Prompt-Manager-1c88)
+    it('handles a textarea on copilot.com, the host of Copilot the user grants', () => {
+      const onHost = new CopilotStrategy('copilot.com');
+
+      expect(onHost.canHandle(mockTextarea)).toBe(true);
+      expect(onHost.canHandle(mockDiv)).toBe(false);
+    });
+
+    it.each(['m365.cloud.microsoft', 'copilot.cloud.microsoft', 'copilot.example.com'])('does not handle %s, which is no host of Copilot', (hostname) => {
+      expect(new CopilotStrategy(hostname).canHandle(mockTextarea)).toBe(false);
+    });
   });
 
   describe('getSelectors', () => {

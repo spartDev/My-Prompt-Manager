@@ -531,7 +531,7 @@ describe('An Insertion as the site is turned off, or the page left', () => {
   /** The user has chosen the Prompt, its selector has closed: Claude's strategy waits 50 ms before it writes */
   const choosePrompt = (): Promise<void> => {
     const controller = (injector as unknown as { selector: { insert(...args: unknown[]): Promise<void> } }).selector;
-    return controller.insert(prompt, { promptId: prompt.id, values: null }, { target: field, trigger: null, focusBefore: null, point: null }, false);
+    return controller.insert({ prompt, values: null }, { bearers: 1, rank: 0, createdAt: prompt.createdAt }, { target: field, trigger: null, focusBefore: null, point: null }, false);
   };
   const usesReported = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
     .filter(([message]) => (message as unknown as { type?: string }).type === 'PROMPT_USAGE_INCREMENT');
@@ -770,7 +770,7 @@ describe('An in-page navigation while the user is in the Prompt selector', () =>
     navigate('1');
     await vi.advanceTimersByTimeAsync(980);
     // Claude's strategy waits 50 ms before it writes: the restart comes due meanwhile
-    const inserting = controller().insert(prompt, { promptId: prompt.id, values: null }, { target: field, trigger: null, focusBefore: null, point: null }, false);
+    const inserting = controller().insert({ prompt, values: null }, { bearers: 1, rank: 0, createdAt: prompt.createdAt }, { target: field, trigger: null, focusBefore: null, point: null }, false);
     await vi.advanceTimersByTimeAsync(45);
     expect(cleanup).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
@@ -974,6 +974,29 @@ describe('A script whose extension is gone from under it', () => {
     expect(buttons()).toEqual([next]);
     expect(injected).not.toHaveBeenCalled();
     expect(listenersOf(...HEARD_ON)).toEqual([]);
+  });
+
+  // My-Prompt-Manager-1c88 and j74b: there the script also listens for the grant of its host, on the
+  // extension's messages, which went with it
+  it('at copilot.com too, where it follows the grant of its host', async () => {
+    injector.cleanup();
+    setURL('https://copilot.com/chats/1');
+    // Its host is the one it was made at: made at claude.ai, it follows no grant
+    injector = new PromptLibraryInjector();
+    await start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(['document focusin']));
+    expect(vi.mocked(chrome.runtime.sendMessage)).toHaveBeenCalledWith({ type: 'GET_HOST_GRANT' });
+    expect(running().listeners).toContain('runtime.onMessage event');
+    const failed = vi.fn();
+    window.addEventListener('error', failed);
+    orphan();
+    await vi.advanceTimersByTimeAsync(1000);
+    window.removeEventListener('error', failed);
+
+    expect(failed).not.toHaveBeenCalled();
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
   });
 
   it('a page left then is cleaned up all the same', () => {

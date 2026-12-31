@@ -32,7 +32,8 @@
   --text-color-accent: #5b21b6;
   --text-color-accent-strong: #4c1d95;
   --border-color-accent: #c4b5fd;
-  /* An unavailable primary button that keeps the keyboard (My-Prompt-Manager-bbit): bg-accent and
+  /* An unavailable primary button that keeps the keyboard (My-Prompt-Manager-bbit), and an unavailable
+     switch, its track and its knob (My-Prompt-Manager-64ld): bg-accent and
      text-on-accent at 45% on bg-card, as opaque colors, so the focus ring it draws keeps its full
      strength (an opacity dims it). Under 3:1 by design: an inactive control's colors */
   --background-color-accent-unavailable: #bd9eee;

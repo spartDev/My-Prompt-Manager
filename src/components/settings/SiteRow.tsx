@@ -30,6 +30,8 @@ interface SiteRowProps {
    * Chrome too (My-Prompt-Manager-nzbl)
    */
   switchWaits?: boolean;
+  /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant */
+  children?: ReactNode;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
   /** The row's id: a custom site's, so the list knows whether a row it removes has the keyboard */
@@ -85,6 +87,7 @@ const SiteRow: FC<SiteRowProps> = ({
   exporting = false,
   saving = false,
   switchWaits = false,
+  children,
   switchRef,
   rowId,
   placement
@@ -165,6 +168,7 @@ const SiteRow: FC<SiteRowProps> = ({
         </div>
       }
     >
+      {children}
       {isEnabled && placement && <PlacementNotice name={name} {...placement} />}
     </SettingsRow>
   );
