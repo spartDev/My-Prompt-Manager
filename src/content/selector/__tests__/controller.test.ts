@@ -545,6 +545,7 @@ describe('PromptSelectorController', () => {
     it.each([
       ['presses the Prompts button', () => { controller.toggle(field, button); }],
       ['takes the selector out', () => { document.getElementById(SELECTOR_HOST_ID)?.remove(); }],
+      ['has the site turned off', () => { controller.destroy(); }],
     ])('keeps the Enter that waits from the page when it %s as it opens, not the next one', async (_what, close) => {
       await controller.open(field, button, null, () => '');
       close();

@@ -42,7 +42,8 @@ const keepFromPage = (event: Event): true => {
  * up, when some sites send the message, nor an Enter among them repeat. They can go up once the opening is
  * over, so they are listened for apart from it: until the last one is up, or is pressed again, having gone up
  * unheard, or the window loses the focus, and the keys with it. In another field, which `isElsewhere` tells,
- * nothing is kept from the page.
+ * nothing is kept from the page. No cleanup ends it: an Enter still down as the site is turned off would repeat
+ * on the page, and send the message (privacy-policy.md says so).
  */
 class KeysDown {
   private readonly codes = new Set<string>();
@@ -90,7 +91,8 @@ const WAITING_KEYS_MS = 1000;
  * Keeps from the page an Enter pressed in the input field before now, which still waits: the user pressed it for
  * the Prompt selector the page has just closed as it opened, and on the page it would send the message. One
  * pressed from now on is the page's, and so is one that comes after a click, which waited with it. `fieldNow` is
- * asked at each key: the field can be replaced meanwhile.
+ * asked at each key: the field can be replaced meanwhile. No cleanup ends it, as for KeysDown: the site can be
+ * turned off as the selector opens.
  */
 export function keepWaitingEnter(fieldNow: () => HTMLElement): void {
   const now = performance.now();

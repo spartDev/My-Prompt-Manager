@@ -11,15 +11,19 @@
  * address of the page while its site is off, and forgets the fields that held the focus when the
  * site is turned off.
  *
+ * One listener goes later: that of a key typed after a `//` and still down as the site is turned off
+ * (My-Prompt-Manager-hlok). An Enter held down would repeat on the page and send the message.
+ *
  * The content script's listeners are read over CDP (fixtures/content-script-world.ts).
  */
 
 import type { Page } from '@playwright/test';
 
 import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
-import { contentScriptWorld, IDLE, type Listener, ON_A_SITE_TURNED_ON } from '../fixtures/content-script-world';
+import { contentScriptWorld, holdLibrary, IDLE, type Listener, ON_A_SITE_TURNED_ON } from '../fixtures/content-script-world';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { expectSelectorOpen, openPlatform, PLATFORM_FIELD, promptSelector, promptsButton } from '../fixtures/platform-pages';
+import { draft, openDraft, typeAtPace } from '../fixtures/keys-in-a-burst';
+import { enterKeys, expectSelectorOpen, openPlatform, PLATFORM_FIELD, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const prompt = createPromptSeed({ id: 'summary', title: 'Summarize', content: 'Summarize this thread.', category: DEFAULT_CATEGORY });
@@ -74,6 +78,39 @@ test.describe('A Platform turned off in Settings', () => {
     expect(await world.listeners()).toEqual(expect.arrayContaining(ON_A_SITE_TURNED_ON));
     await openAndCloseByTyping(page);
 
+    await world.detach();
+  });
+
+  test('with an Enter typed after a // still held down: the page has none of it, and nothing listens once it is up', async ({ context, storage, extensionId }) => {
+    const { page, cdp } = await openDraft(context, storage, 'claude');
+    const world = await contentScriptWorld(page, extensionId);
+    const listeners = async () => (await world.listeners()).filter((listener) => !KEPT_FROM_ITS_TIME_ON.includes(listener));
+    // Some sites send the message as Enter goes up
+    await page.evaluate(() => {
+      document.addEventListener('keyup', ({ key }) => { document.body.dataset.up = `${document.body.dataset.up ?? ''}${key} `; });
+    });
+    const keysUp = () => page.evaluate(() => document.body.dataset.up ?? '');
+    // Never read: the opening goes on until the site is turned off
+    await holdLibrary(page, extensionId);
+    await typeAtPace(cdp, '//su', 30);
+    const enter = (type: 'keyDown' | 'keyUp', autoRepeat = false) =>
+      cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat, ...(type === 'keyDown' && { text: '\r' }) });
+    await enter('keyDown');
+
+    await switchClaude(storage, false);
+    await expect(promptsButton(page)).toHaveCount(0);
+    // The letters are the field's again, and the keys are all the script still hears
+    await expect.poll(() => draft(page, 'claude')).toBe('Hi su');
+    expect(await listeners()).toEqual([...IDLE, 'window blur', 'window keydown', 'window keyup'].sort());
+    await enter('keyDown', true);
+    expect([await enterKeys(page), await draft(page, 'claude')]).toEqual([0, 'Hi su']);
+
+    await enter('keyUp');
+    await expect.poll(listeners).toEqual(IDLE);
+    expect(await keysUp()).not.toContain('Enter');
+    // The next one is the page's
+    await page.keyboard.press('Enter');
+    expect([await enterKeys(page), await keysUp()]).toEqual([1, expect.stringContaining('Enter')]);
     await world.detach();
   });
 });
