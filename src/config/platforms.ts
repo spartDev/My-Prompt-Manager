@@ -387,6 +387,15 @@ export function isHostToGrant(hostname: string): boolean {
   return hostsToGrant(hostname).includes(hostname);
 }
 
+/**
+ * Whether a hostname is one of a Platform's that the manifest lists. At any other host, a host to grant,
+ * a Custom site or a page the Element picker is on, the extension runs only by a grant of the user, which
+ * Chrome can take back
+ */
+export function isManifestHost(hostname: string): boolean {
+  return getPlatformByHostname(hostname) !== undefined && !isHostToGrant(hostname);
+}
+
 /** Every host to grant, of every Platform, highest priority first */
 export function allHostsToGrant(): string[] {
   return getPlatformsByPriority().flatMap((platform) => platform.otherHostnames ?? []);

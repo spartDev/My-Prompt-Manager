@@ -238,7 +238,7 @@ src/content/
    - **Search:** Use the search bar for instant filtering
 
 3. **Using in AI Platforms:**
-   - Microsoft Copilot only: 2.0.1 does not run at copilot.com or copilot.cloud.microsoft, where Microsoft now sends you. From the version after 2.0.1, in Settings, under AI sites, turn on copilot.com (personal account) or copilot.cloud.microsoft (work account) under the Microsoft Copilot row. Each asks Chrome for that one site, and the extension works there once you allow it
+   - Microsoft Copilot only: 2.0.1 does not run at copilot.com or copilot.cloud.microsoft, where Microsoft now sends you. From the version after 2.0.1, in Settings, under AI sites, turn on copilot.com (personal account) or copilot.cloud.microsoft (work account) under the Microsoft Copilot row. Each asks Chrome for that one site, and the extension works there once you allow it, while the Microsoft Copilot switch is on (or, if you added that address as a Custom site, that site's own switch)
    - Visit any supported AI platform
    - Look for the prompt library icon near the input field
    - Click to open your prompt selector
