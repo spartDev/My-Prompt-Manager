@@ -18,6 +18,7 @@ import App from '../../App';
 import { type LaunchStateChange, writeLaunchState } from '../../launch/write';
 import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import { getMockStorageManager } from '../../test/mocks';
+import { waitForEditorToLeave } from '../../test/utils/editorLeaves';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { MOTION } from '../../theme/motion';
 import type { Prompt } from '../../types';
@@ -470,7 +471,7 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
       await user.keyboard('{Enter}');
       expect(await screen.findByText('Your library is empty')).toBeInTheDocument();
-      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      await waitForEditorToLeave();
       expect(screen.getByRole('button', { name: 'Write your first prompt' })).toHaveFocus();
       expect(keyboard.onDocument()).toEqual([]);
       expect(await stored('prompts')).toEqual([]);

@@ -28,6 +28,7 @@ import {
 } from '../utils/storageQuota';
 import type { PromptPack } from '../welcome/types';
 import { clearStorageKeepingRecords, withKeptRecordLocks } from './clearStorage';
+import { withGrantedPermissionsLock } from './grantedPermissionsLock';
 import { withIconPlacementRepairsLock } from './iconPlacementRepairs';
 import {
   AdmissionRefusedError,
@@ -742,8 +743,9 @@ export class StorageManager {
   // panel, service worker) through the Web Locks API, so a read-then-write from one context cannot
   // overwrite a write made in between from another, nor write back after Clear All Data.
   // Lock order: CATEGORIES -> PROMPTS -> SETTINGS, then the usage history lock, the Site settings
-  // lock, the icon placement repairs lock, the What's new lock and the Welcome lock (those five
-  // nested only by Clear All Data and the error screen's Reset Data, both through withEveryLock).
+  // lock, the icon placement repairs lock, the granted permissions lock, the What's new lock and the
+  // Welcome lock (those six nested only by Clear All Data and the error screen's Reset Data, both
+  // through withEveryLock).
   private readonly mutex = new AsyncMutex({ scope: 'StorageManager' });
 
   private constructor() {}
@@ -1773,13 +1775,15 @@ export class StorageManager {
       this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, () =>
         this.mutex.withLock(this.STORAGE_KEYS.SETTINGS, () =>
           // Last, after SETTINGS: an insertion recorded in the usage history, a change of the Site
-          // settings, an icon placement repair, or a write of the What's new record or of the
-          // Welcome record (those two locks innermost, in that order), waiting in another context,
-          // is applied to the cleared store and cannot write the old ones back
+          // settings, an icon placement repair, an origin the user allowed, or a write of the What's
+          // new record or of the Welcome record (those two locks innermost, in that order), waiting in
+          // another context, is applied to the cleared store and cannot write the old ones back
           withUsageHistoryLock(() =>
             withSiteSettingsLock(() =>
               withIconPlacementRepairsLock(() =>
-                withKeptRecordLocks(operation)
+                withGrantedPermissionsLock(() =>
+                  withKeptRecordLocks(operation)
+                )
               )
             )
           )

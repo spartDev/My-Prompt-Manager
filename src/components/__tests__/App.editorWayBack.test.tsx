@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { useUsageStats } from '../../hooks/useUsageStats';
 import { getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, Prompt, UsageEvent } from '../../types';
 import type { UseUsageStatsReturn } from '../../types/hooks';
@@ -215,7 +216,7 @@ describe('App: the keyboard as the Prompt editor closes (My-Prompt-Manager-dfai)
       keyboard.start();
 
       await user.click(save);
-      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt created');
+      expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt created');
       const whileLeaving = keyboardWhileTheSheetLeaves();
       await waitForTheSheetToLeave();
 
@@ -237,7 +238,7 @@ describe('App: the keyboard as the Prompt editor closes (My-Prompt-Manager-dfai)
       keyboard.start();
 
       await user.click(save);
-      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt created');
+      expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt created');
       const whileLeaving = keyboardWhileTheSheetLeaves();
       await waitForTheSheetToLeave();
 
@@ -256,7 +257,7 @@ describe('App: the keyboard as the Prompt editor closes (My-Prompt-Manager-dfai)
       keyboard.start();
 
       await user.click(save);
-      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+      expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt saved');
       const whileLeaving = keyboardWhileTheSheetLeaves();
       await waitForTheSheetToLeave();
 
@@ -275,7 +276,7 @@ describe('App: the keyboard as the Prompt editor closes (My-Prompt-Manager-dfai)
       keyboard.start();
 
       await user.click(save);
-      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+      expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt saved');
       const whileLeaving = keyboardWhileTheSheetLeaves();
       await waitForTheSheetToLeave();
 

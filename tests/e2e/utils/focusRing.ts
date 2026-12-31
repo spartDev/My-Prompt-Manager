@@ -120,8 +120,11 @@ export const pixelsOf = async (page: Page, clip: { x: number; y: number; width: 
       throw new Error('No 2d context to read the screenshot');
     }
     context.drawImage(picture, 0, 0);
-    return { width: picture.naturalWidth, height: picture.naturalHeight, data: [...context.getImageData(0, 0, picture.naturalWidth, picture.naturalHeight).data] };
+    const bytes = context.getImageData(0, 0, picture.naturalWidth, picture.naturalHeight).data;
+    // One string, not an array: Playwright hands an array back number by number, most of a reading's time (My-Prompt-Manager-7u7u)
+    return { width: picture.naturalWidth, height: picture.naturalHeight, base64: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')) };
   }, png.toString('base64'));
+  const data = Buffer.from(image.base64, 'base64');
   /** Where the pixel at a viewport point starts in the image's data; null outside it */
   const indexOf = (x: number, y: number): number | null => {
     const column = Math.floor(x) - area.x;
@@ -138,14 +141,14 @@ export const pixelsOf = async (page: Page, clip: { x: number; y: number; width: 
         return Infinity;
       }
       const [red, green, blue] = rgbOf(color);
-      return Math.hypot(image.data[index] - red, image.data[index + 1] - green, image.data[index + 2] - blue);
+      return Math.hypot(data[index] - red, data[index + 1] - green, data[index + 2] - blue);
     },
     colorAt: (x, y) => {
       const index = indexOf(x, y);
       if (index === null) {
         return null;
       }
-      return `#${[0, 1, 2].map((channel) => image.data[index + channel].toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+      return `#${[0, 1, 2].map((channel) => data[index + channel].toString(16).padStart(2, '0')).join('').toUpperCase()}`;
     }
   };
 };

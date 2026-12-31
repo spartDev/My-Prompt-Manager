@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import App from '../../App';
 import { buildPrompt } from '../../test/builders';
 import { getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -115,7 +117,7 @@ describe('App tab bar navigation', () => {
     expect(sheet).toHaveAttribute('inert');
     expect(beneath).toHaveClass('animate-recede-out');
     expect(scrim).toHaveClass('animate-scrim-out');
-    await waitForElementToBeRemoved(sheet);
+    await waitForElementToBeRemoved(sheet, EDITOR_LEAVES);
     expect(scrim).not.toBeInTheDocument();
     expect(beneath).not.toHaveClass('animate-recede-out');
     // The focus comes back in an effect of the commit that removed the sheet, which React may run
@@ -123,6 +125,23 @@ describe('App tab bar navigation', () => {
     await waitFor(() => { expect(newButton).toHaveFocus(); });
     expect(screen.getByRole('heading', { name: /my prompt manager/i }).closest('[inert]')).toBeNull();
     expect(screen.getByRole('tab', { name: 'Library' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it(`unmounts the editor's sheet ${String(MOTION.sheetOut)} ms after Cancel, not before`, async () => {
+    const user = userEvent.setup();
+    await renderApp();
+    await user.click(screen.getByRole('button', { name: /add new prompt/i }));
+    const sheet = await screen.findByTestId('editor-sheet');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    act(() => { vi.advanceTimersByTime(MOTION.sheetOut - 1); });
+    expect(sheet).toBeInTheDocument();
+    expect(sheet).toHaveClass('animate-sheet-out');
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(sheet).not.toBeInTheDocument();
   });
 
   it('opens a fresh editor when New is pressed again while the sheet is leaving', async () => {

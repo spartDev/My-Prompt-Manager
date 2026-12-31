@@ -2,6 +2,9 @@ import { renderHook } from '@testing-library/react';
 import type { Mock } from 'vitest';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { withGrantedPermissionsLock } from '../../services/grantedPermissionsLock';
+import { StorageManager } from '../../services/storage';
+import { settledWithin } from '../../test/utils/storageGates';
 import { hostnameOriginPatterns, originPatternOf, useSitePermissions } from '../useSitePermissions';
 
 // My-Prompt-Manager-v3hk: the host permission a Custom site is granted follows its address's scheme
@@ -138,6 +141,49 @@ describe('useSitePermissions', () => {
       (chrome.permissions.request as unknown as Mock).mockRejectedValueOnce(new Error('This function must be called during a user gesture'));
       await expect(result.current.requestLostSiteAccess('ollama.lan')).rejects.toThrow('user gesture');
       expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  // My-Prompt-Manager-x1fg: Chrome takes a request only while the click counts, and its prompt stays open as long as
+  // the person leaves it. The service worker takes the lock of the record once the page has Chrome's answer
+  describe('the lock of the origins allowed (grantedPermissions)', () => {
+    const REQUESTS: [string, (permissions: ReturnType<typeof useSitePermissions>) => Promise<boolean>][] = [
+      ['requestPermissionForOrigin', (permissions) => permissions.requestPermissionForOrigin('https://ollama.lan/*')],
+      ['requestSitePermission', (permissions) => permissions.requestSitePermission('ollama.lan')],
+      ['requestOpenTabOrigins', (permissions) => permissions.requestOpenTabOrigins('ollama.lan')],
+      ['requestLostSiteAccess', (permissions) => permissions.requestLostSiteAccess('ollama.lan')],
+    ];
+
+    it.each(REQUESTS)('%s asks Chrome without waiting for it, held in another window', async (_name, request) => {
+      tabsOpen(['http://ollama.lan/']);
+      const { result } = renderHook(() => useSitePermissions());
+      let letGo: () => void = () => undefined;
+      const held = withGrantedPermissionsLock(() => new Promise<void>((resolve) => { letGo = resolve; }));
+
+      await expect(settledWithin(3000, request(result.current))).resolves.toBe(true);
+
+      expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+      letGo();
+      await held;
+    });
+
+    it.each(REQUESTS)('%s holds no lock while Chrome\'s prompt is open: Clear All Data goes through', async (_name, request) => {
+      tabsOpen(['http://ollama.lan/']);
+      let refuse: (granted: boolean) => void = () => undefined;
+      const asked = new Promise<void>((resolve) => {
+        (chrome.permissions.request as unknown as Mock).mockImplementationOnce(() => {
+          resolve();
+          return new Promise<boolean>((answer) => { refuse = answer; });
+        });
+      });
+      const { result } = renderHook(() => useSitePermissions());
+
+      const requested = request(result.current);
+      await asked;
+      await expect(settledWithin(3000, StorageManager.getInstance().clearAllData())).resolves.toBeUndefined();
+
+      refuse(false);
+      await expect(requested).resolves.toBe(false);
     });
   });
 
