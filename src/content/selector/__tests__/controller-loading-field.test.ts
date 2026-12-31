@@ -117,7 +117,7 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     await opened();
     field.replaceWith(next);
     search()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
-    await vi.waitFor(() => { expect(insert).toHaveBeenCalledWith(expect.anything(), expect.any(String), next); });
+    await vi.waitFor(() => { expect(insert).toHaveBeenCalledWith(expect.anything(), expect.any(String), next, { bearers: 1, rank: 0, createdAt: 1 }); });
   });
 
   it('closes when no field took the place, and leaves the focus to the page while the field is still there', async () => {

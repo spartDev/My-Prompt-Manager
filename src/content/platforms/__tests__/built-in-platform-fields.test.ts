@@ -131,7 +131,7 @@ describe('the input fields of a built-in Platform', () => {
     ['chat.mistral.ai', '/work', composer('mistral'), '[contenteditable="true"]'],
     ['www.perplexity.ai', '/', composer('perplexity'), '[contenteditable="true"]'],
     ['copilot.microsoft.com', '/', composer('copilot'), 'textarea'],
-    // The composer read at copilot.cloud.microsoft, where 2.0.0 does not run (ticket My-Prompt-Manager-totf)
+    // The composer read at copilot.cloud.microsoft, a host the user grants (ticket My-Prompt-Manager-j74b)
     ['m365.cloud.microsoft', '/chat', composer('m365copilot'), '[data-lexical-editor]']
   ])('on %s%s the composer is the first field matched', async (hostname, pathname, page, editorSelector) => {
     document.body.innerHTML = page;

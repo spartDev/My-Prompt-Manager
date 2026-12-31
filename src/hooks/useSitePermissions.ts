@@ -1,7 +1,9 @@
 import { useCallback } from 'react';
 
+import { readLostSiteAccess } from '../services/hostGrants';
 import { Logger, toError } from '../utils';
-import { originPatternOf } from '../utils/originPattern';
+import { hostnameOriginPatterns, originPatternOf } from '../utils/originPattern';
+import { showsAPageThatStays } from '../utils/pageOfTab';
 
 export interface UseSitePermissionsReturn {
   /** Every scheme of a hostname, as a configuration code names it (see `hostnameOriginPatterns`) */
@@ -14,6 +16,11 @@ export interface UseSitePermissionsReturn {
    */
   requestOpenTabOrigins: (hostname: string) => Promise<boolean>;
   /**
+   * Asks Chrome again for the access to a Custom site the user took back there (`readLostSiteAccess`);
+   * true, with nothing asked, when none is missing by now. Rejects when Chrome cannot be read or asked
+   */
+  requestLostSiteAccess: (hostname: string) => Promise<boolean>;
+  /**
    * Has the service worker add the content script to the open tabs of a site just added, imported or
    * turned on, so its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
    * save, when the site is not on yet and its tabs get nothing. Never rejects: a tab left without
@@ -24,15 +31,27 @@ export interface UseSitePermissionsReturn {
   checkPermissionForOrigin: (origin: string) => Promise<boolean>;
 }
 
-export { originPatternOf };
+export { hostnameOriginPatterns, originPatternOf };
 
-/**
- * The host permissions of a hostname with no address: https and http, asked in one request. A
- * configuration code names a hostname and no scheme, and Chrome's prompt names the host alone, the
- * same for one scheme or both. Asking for https alone left a site served over http without its
- * Prompts button (My-Prompt-Manager-v3hk).
- */
-export const hostnameOriginPatterns = (hostname: string): string[] => [`https://${hostname}/*`, `http://${hostname}/*`];
+/** Asks Chrome for these origins, in the user's click; false when the user refuses. Rejects when Chrome refuses the request itself */
+async function askChrome(origins: string[]): Promise<boolean> {
+  if (!(await chrome.permissions.request({ origins }))) {
+    return false;
+  }
+
+  // Granted: the service worker adds the content script to the open tabs of the origins whose site is
+  // on, however late Chrome's answer came (My-Prompt-Manager-uyew). It answers at once, no tab holding
+  // the caller's save, and a failure there does not take the grant back
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'REQUEST_PERMISSION',
+      data: { origins },
+    });
+  } catch (error) {
+    Logger.warn('The service worker did not take the permission granted', { component: 'useSitePermissions', error: toError(error).message, origins });
+  }
+  return true;
+}
 
 export function useSitePermissions(): UseSitePermissionsReturn {
   const checkPermissionForOrigin = useCallback(async (origin: string): Promise<boolean> => {
@@ -58,26 +77,11 @@ export function useSitePermissions(): UseSitePermissionsReturn {
 
   const requestPermissionForOrigins = useCallback(async (origins: string[]): Promise<boolean> => {
     try {
-      if (!(await chrome.permissions.request({ origins }))) {
-        return false;
-      }
+      return await askChrome(origins);
     } catch (error) {
       Logger.error('Failed to request permission', toError(error));
       return false;
     }
-
-    // Granted: the service worker adds the content script to the open tabs of the origins whose site is
-    // on, however late Chrome's answer came (My-Prompt-Manager-uyew). It answers at once, no tab holding
-    // the caller's save, and a failure there does not take the grant back
-    try {
-      await chrome.runtime.sendMessage({
-        type: 'REQUEST_PERMISSION',
-        data: { origins },
-      });
-    } catch (error) {
-      Logger.warn('The service worker did not take the permission granted', { component: 'useSitePermissions', error: toError(error).message, origins });
-    }
-    return true;
   }, []);
 
   const requestPermissionForOrigin = useCallback(
@@ -112,13 +116,18 @@ export function useSitePermissions(): UseSitePermissionsReturn {
     [checkPermissionForOrigin, requestPermissionForOrigins]
   );
 
+  const requestLostSiteAccess = useCallback(async (hostname: string): Promise<boolean> => {
+    const lost = await readLostSiteAccess(hostname);
+    return lost === null || askChrome(lost.origins);
+  }, []);
+
   const injectIntoOpenTabs = useCallback(async (hostname: string): Promise<void> => {
     try {
-      // A tab still loading gets the script from the service worker once loaded
-      const tabs = await chrome.tabs.query({ url: `*://${hostname}/*`, status: 'complete' });
+      // A tab that leaves for another page gets the script from the service worker on that page
+      const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
       await Promise.allSettled(
         tabs
-          .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
+          .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined && showsAPageThatStays(tab))
           .map((tab) => chrome.runtime.sendMessage({ type: 'REQUEST_INJECTION', data: { tabId: tab.id } }))
       );
     } catch (error) {
@@ -130,6 +139,7 @@ export function useSitePermissions(): UseSitePermissionsReturn {
     requestSitePermission,
     requestPermissionForOrigin,
     requestOpenTabOrigins,
+    requestLostSiteAccess,
     injectIntoOpenTabs,
     checkPermission,
     checkPermissionForOrigin,

@@ -64,6 +64,7 @@ import type { Locator, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
+import { giveAccessToSites } from '../fixtures/site-access';
 import { animationsDone } from '../utils/animations';
 import { stopPageTimers } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
@@ -617,14 +618,11 @@ test.describe('One Escape in the empty search field or in a ⋯ menu under the N
         await expect(notification).toHaveCount(0);
       });
 
-      test(`in a custom site's ⋯ menu (${where}): the menu closes alone, its button has the keyboard, and "Category deleted" stays with its Undo, pressed or held; the next Escape closes it`, async ({ page, storage, extensionId }) => {
+      test(`in a custom site's ⋯ menu (${where}): the menu closes alone, its button has the keyboard, and "Category deleted" stays with its Undo, pressed or held; the next Escape closes it`, async ({ context, page, storage, extensionId }) => {
+        const wiki = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: Date.UTC(2026, 0, 10, 9) };
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
-        await storage.seed({
-          promptLibrarySettings: {
-            enabledSites: ['chatgpt.com'],
-            customSites: [{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: Date.UTC(2026, 0, 10, 9) }]
-          }
-        });
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [wiki] } });
+        await giveAccessToSites(context, extensionId, [wiki]);
         await openSurface(page, extensionId, theme, surface);
         await deleteOperationsFromTheKeyboard(page);
         await page.getByTestId('tab-settings').press('Enter');

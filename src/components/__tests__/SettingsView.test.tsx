@@ -1284,6 +1284,56 @@ describe('SettingsView', () => {
       expect(siteSettingsWrites()).toHaveLength(0);
     });
 
+    // My-Prompt-Manager-64ld: a Custom site kept at copilot.com runs on the grant of that host's switch
+    describe('a Custom site kept at copilot.com, granted', () => {
+      const kept = { hostname: 'copilot.com', displayName: 'My Copilot', enabled: true, dateAdded: 1 };
+      const stored = (customSites: Array<typeof kept>) => ({ platformChoices: {}, customSites, debugMode: false });
+      const personal = () => screen.findByRole('switch', { name: 'copilot.com' });
+
+      beforeEach(() => {
+        (getChromeMockFunctions().storage.local.get as Mock).mockResolvedValue({ ...STORED, promptLibrarySettings: stored([kept]) });
+        vi.mocked(chrome.permissions.contains).mockImplementation((async () => true) as never);
+      });
+
+      it('its own switch turned off leaves the host\'s on and unavailable; Remove, in its menu, frees it at once, still on', async () => {
+        await renderSettings();
+        const host = await personal();
+        expect(host).toHaveAttribute('aria-disabled', 'true');
+
+        await userEvent.click(screen.getByRole('switch', { name: 'My Copilot' }));
+        await waitFor(() => { expect(screen.getByRole('switch', { name: 'My Copilot' })).toHaveAttribute('aria-checked', 'false'); });
+        expect(host).toHaveAttribute('aria-checked', 'true');
+        expect(host).toHaveAttribute('aria-disabled', 'true');
+
+        await userEvent.click(screen.getByRole('button', { name: 'More actions for My Copilot' }));
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+        await waitFor(() => { expect(screen.queryByRole('switch', { name: 'My Copilot' })).not.toBeInTheDocument(); });
+        expect(host).not.toHaveAttribute('aria-disabled');
+        expect(host).toHaveAttribute('aria-checked', 'true');
+        expect(vi.mocked(chrome.permissions.remove)).not.toHaveBeenCalled();
+
+        await userEvent.click(host);
+        expect(vi.mocked(chrome.permissions.remove)).toHaveBeenCalledExactlyOnceWith({ origins: ['https://copilot.com/*'] });
+      });
+
+      it('removed in another window, it frees the host\'s switch at once; stored again there, it holds it again', async () => {
+        await renderSettings();
+        const host = await personal();
+        const theOtherWindowSaves = (from: Array<typeof kept>, to: Array<typeof kept>) => act(() => {
+          triggerChromeStorageChange({ promptLibrarySettings: { oldValue: stored(from), newValue: stored(to) } });
+        });
+
+        theOtherWindowSaves([kept], []);
+        expect(host).not.toHaveAttribute('aria-disabled');
+        expect(host).toHaveAccessibleDescription('Personal account');
+
+        theOtherWindowSaves([], [kept]);
+        expect(host).toHaveAttribute('aria-disabled', 'true');
+        await userEvent.click(host);
+        expect(vi.mocked(chrome.permissions.remove)).not.toHaveBeenCalled();
+      });
+    });
+
     // My-Prompt-Manager-3v1: the site settings loaded, so a failed Prompts read must not replace them with the defaults
     it('keeps the stored Site settings when the Prompts fail to load, and saves nothing', async () => {
       const chromeMock = getChromeMockFunctions();
@@ -1909,6 +1959,8 @@ describe('SettingsView', () => {
     const chromeMock = getChromeMockFunctions();
     const storageMock = getMockStorageManager();
 
+    // Chrome holds its access, as after the user's Allow
+    (chromeMock.permissions.contains as Mock).mockResolvedValue(true);
     (chromeMock.storage.local.get as Mock).mockResolvedValue({
       promptLibrarySettings: {
         enabledSites: ['chatgpt.com'],

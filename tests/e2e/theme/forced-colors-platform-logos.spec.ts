@@ -151,7 +151,8 @@ test.describe('Forced colors: each Platform logo is drawn on its brand color (My
           await new SettingsPage(page).openFromLibrary();
           const rows = page.getByTestId('site-row');
           await expect(rows, 'a row for each Platform, linked ones together').toHaveCount(ROWS);
-          const names = await rows.locator('span[id]').allTextContents();
+          // The Platforms' names, not those of the hosts to grant under Copilot's row, which have no logo
+          const names = await rows.locator('span[id]:not([data-testid="host-grants"] *)').allTextContents();
           expect(names).toHaveLength(ROWS);
           for (const name of names) {
             await expect(page.getByRole('switch', { name, exact: true })).toHaveAttribute('aria-checked', String(on));
