@@ -248,8 +248,8 @@ jobs:
   # by side. The matrix is the one place that sets how many: the job's name and --shard
   # read its size from strategy.job-total. Each shard runs an equal part of the tests
   # (balanced by test count since the config is fullyParallel) and uploads its blob report; the
-  # e2e job below merges them into one HTML report and is the result the Quality
-  # Gate reads. fail-fast is off so one red shard still lets the others finish and
+  # e2e job below merges them into one HTML report. The Quality Gate reads the
+  # result of the shards. fail-fast is off so one red shard still lets the others finish and
   # report every failure of the run. 4 workers already keep the runner's 4 cores busy, so
   # a suite that grows too slow needs more shards, not more workers. GitHub runs 20 jobs at
   # once for the whole account (Free plan): with the other checks, 10 shards stay under it.
@@ -321,9 +321,8 @@ jobs:
           overwrite: true
 
   # Job 5b: one result for the shards. Merges their blob reports into one HTML
-  # report, and fails unless every shard passed. It keeps the e2e id and name, so the
-  # Quality Gate and its PR comment read it as before. Skipped when the shards were
-  # (a draft), which the Quality Gate counts as a failure.
+  # report, and fails unless every shard passed. The Quality Gate does not wait for it: it
+  # reads the shards. Skipped when the shards were (a draft).
   e2e:
     name: 🎯 End-to-End Tests
     runs-on: ubuntu-latest
@@ -462,7 +461,9 @@ jobs:
   quality-gate:
     name: ✅ Quality Gate Summary
     runs-on: ubuntu-latest
-    needs: [type-check, lint, test, build, e2e, security, workflow-lint]
+    # The shards themselves, not the e2e job that merges their reports: under load each job of a
+    # chain waits for a runner of its own, and the merge once added 3 minutes to the gate
+    needs: [type-check, lint, test, build, e2e-shard, security, workflow-lint]
     # Run even if jobs are cancelled or fail, but not for draft PRs
     if: always() && github.event.pull_request.draft == false
     # Posts, and deletes its previous, results comment on the PR
@@ -480,7 +481,7 @@ jobs:
           lint_status="${{ needs.lint.result }}"
           test_status="${{ needs.test.result }}"
           build_status="${{ needs.build.result }}"
-          e2e_status="${{ needs.e2e.result }}"
+          e2e_status="${{ needs.e2e-shard.result }}"
           security_status="${{ needs.security.result }}"
           workflow_lint_status="${{ needs.workflow-lint.result }}"
 
@@ -520,7 +521,7 @@ jobs:
               lint: "${{ needs.lint.result }}",
               test: "${{ needs.test.result }}",
               build: "${{ needs.build.result }}",
-              e2e: "${{ needs.e2e.result }}",
+              e2e: "${{ needs.e2e-shard.result }}",
               security: "${{ needs.security.result }}",
               workflowLint: "${{ needs.workflow-lint.result }}"
             };

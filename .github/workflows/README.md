@@ -41,12 +41,12 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
                                                       dependency review, manifest check
 🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; fails
                                                       on any finding
-✅ Quality Gate Summary (quality-gate)                needs every job above but the
-                                                      shards, always runs,
+✅ Quality Gate Summary (quality-gate)                needs every job above, the shards but
+                                                      not their merged report, always runs,
                                                       comments the results on the PR
 ```
 
-The jobs start side by side, each installing the dependencies itself from the npm cache; only End-to-End Tests and the Quality Gate wait for others. To add or remove a shard, change the `shard` list of the `e2e-shard` matrix: the job names and `--shard` follow it. GitHub runs 20 jobs at once for the whole account (Free plan), so several pull requests pushed together wait for each other.
+The jobs start side by side, each installing the dependencies itself from the npm cache; only End-to-End Tests (the merged report) and the Quality Gate wait for others, side by side. To add or remove a shard, change the `shard` list of the `e2e-shard` matrix: the job names and `--shard` follow it. GitHub runs 20 jobs at once for the whole account (Free plan), so several pull requests pushed together wait for each other.
 
 The Quality Gate passes only when every one of the seven jobs it needs ends in `success`. A job that is skipped or cancelled fails the gate. A run cancelled by a newer push fails on a commit that is no longer the head of the PR, so it blocks nothing.
 
