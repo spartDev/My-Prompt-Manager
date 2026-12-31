@@ -10,8 +10,8 @@ import { formatCharacterCount } from '../../constants/validation';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import * as promptEncoder from '../../services/promptEncoder';
 import { alertsReadOut } from '../../test/utils/alertsReadOut';
+import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
-import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
 import PromptEditor from '../PromptEditor';
 
@@ -1047,7 +1047,7 @@ describe('PromptEditor - save', () => {
     expect(saved).not.toBeDisabled();
     expect(props.onSubmit).toHaveBeenCalledWith({ title: 'My Title', content: 'My Content', category: 'Uncategorized' });
     expect(props.onClose).not.toHaveBeenCalled();
-    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, { timeout: MOTION.savedPause + 500 });
+    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, EDITOR_LEAVES);
   });
 
   it('gives the title the keyboard as it opens', () => {
@@ -1693,7 +1693,7 @@ describe('PromptEditor while its save runs', () => {
     await act(async () => { held.resolve(); await Promise.resolve(); });
     expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
     expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
-    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); });
+    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, EDITOR_LEAVES);
     expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
     expect(held.onSubmit).toHaveBeenCalledTimes(1);
   });
@@ -1877,7 +1877,7 @@ describe('PromptEditor while its save runs', () => {
     await act(async () => { held.resolve(); await Promise.resolve(); });
     expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
     expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
-    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); });
+    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, EDITOR_LEAVES);
     expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
     expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
     expect(held.onSubmit).toHaveBeenCalledTimes(1);

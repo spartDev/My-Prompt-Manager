@@ -378,7 +378,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
       await act(write);
       keyboard.start();
       await pressSave(user);
-      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+      expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt saved');
       await waitForEditorToLeave();
     };
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import App from '../../App';
 import { buildPrompt } from '../../test/builders';
 import { getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, Prompt } from '../../types';
 
@@ -115,7 +116,7 @@ describe('App tab bar navigation', () => {
     expect(sheet).toHaveAttribute('inert');
     expect(beneath).toHaveClass('animate-recede-out');
     expect(scrim).toHaveClass('animate-scrim-out');
-    await waitForElementToBeRemoved(sheet);
+    await waitForElementToBeRemoved(sheet, EDITOR_LEAVES);
     expect(scrim).not.toBeInTheDocument();
     expect(beneath).not.toHaveClass('animate-recede-out');
     // The focus comes back in an effect of the commit that removed the sheet, which React may run

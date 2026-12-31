@@ -26,6 +26,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { leaveRoom, refuseGrowthOf } from '../../test/helpers/full-storage';
+import { EDITOR_LEAVES, waitForEditorToLeave } from '../../test/utils/editorLeaves';
 import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
 
@@ -75,12 +76,9 @@ const deleteFromItsEditor = async (user: ReturnType<typeof userEvent.setup>, tit
   }
 };
 
-/** Resolves once the editor has closed itself, after a Save, and its sheet has left */
-const editorGone = (): Promise<void> =>
-  waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 3000 });
-
+/** The Notification: after a Save, it shows as the editor closes */
 const notification = async (): Promise<{ message: string | null; sub: string | null }> => {
-  const toast = await screen.findByTestId('toast');
+  const toast = await screen.findByTestId('toast', {}, EDITOR_LEAVES);
   return {
     message: within(toast).getByTestId('toast-message').textContent,
     sub: within(toast).queryByTestId('toast-sub')?.textContent ?? null
@@ -209,7 +207,9 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([{ title: left.title, content: left.content }]);
     });
 
-    it('editing the second card: refused in the editor, Weekly report Verbatim; edited again from its card, the Prompt chosen takes the edit', async () => {
+    // Its limit: "Prompt saved" is waited for up to 3 s (EDITOR_LEAVES), 1.7 s into the test, three sheets having left.
+    // Were it never to show, the test failed at 4.7 s on a quiet machine, close to the 5 s default, which names no wait
+    it('editing the second card: refused in the editor, Weekly report Verbatim; edited again from its card, the Prompt chosen takes the edit', { timeout: 10_000 }, async () => {
       // Standup notes in another Category: the editor keeps it, where it followed the Prompt the shared id names
       const user = await splitByAnEarlierDeletion([weekly, { ...standup, category: 'Docs' }, old, review]);
       await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
@@ -247,7 +247,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.type(again.getByLabelText('Title'), 'Standup notes, edited');
       await user.click(again.getByRole('button', { name: 'Save' }));
 
-      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect(await screen.findByText('Prompt saved', {}, EDITOR_LEAVES)).toBeInTheDocument();
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
         { title: weekly.title, content: weekly.content },
         { title: 'Standup notes, edited', content: standup.content }
@@ -257,8 +257,9 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
     // The read as the refused editor closes still running, the second card pressed again: the editor opened on the card
     // as the read before had it, and that read, landing under it, gave Standup notes the id of its own the editor did
     // not know, so "This looks familiar" pointed at Standup notes itself, 100% like it (Copilot on PR #887). That card
-    // opens nothing until the read has landed; then its editor opens on the Prompt as stored (My-Prompt-Manager-idcm)
-    it('the second card pressed again before the read as the refused editor closed has landed: nothing opens; once it has, its editor, with no Lookalike of itself', async () => {
+    // opens nothing until the read has landed; then its editor opens on the Prompt as stored (My-Prompt-Manager-idcm).
+    // Its limit, as above: 2.3 s into the test, "Prompt saved" that never shows ran into the 5 s default
+    it('the second card pressed again before the read as the refused editor closed has landed: nothing opens; once it has, its editor, with no Lookalike of itself', { timeout: 10_000 }, async () => {
       const user = await splitByAnEarlierDeletion([weekly, standup, old, review]);
       await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
       const refused = within(await screen.findByTestId('editor-sheet'));
@@ -297,7 +298,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       expect(screen.queryByRole('region', { name: 'This looks familiar' })).not.toBeInTheDocument();
       await user.type(again.getByLabelText('Content'), ' Today too.');
       await user.click(again.getByRole('button', { name: 'Save' }));
-      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect(await screen.findByText('Prompt saved', {}, EDITOR_LEAVES)).toBeInTheDocument();
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
         { title: weekly.title, content: weekly.content },
         { title: standup.title, content: `${standup.content} Today too.` }
@@ -366,8 +367,8 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(editor.getByLabelText('Title'));
       await user.type(editor.getByLabelText('Title'), 'Memo');
       await user.click(editor.getByRole('button', { name: 'Save' }));
-      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
-      await editorGone();
+      expect(await screen.findByText('Prompt saved', {}, EDITOR_LEAVES)).toBeInTheDocument();
+      await waitForEditorToLeave();
       expect(landing).toBe(false);
 
       await act(async () => {
@@ -386,14 +387,14 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(again.getByLabelText('Content'));
       await user.type(again.getByLabelText('Content'), 'Notes.');
       await user.click(again.getByRole('button', { name: 'Save' }));
-      await editorGone();
+      await waitForEditorToLeave();
       // The Library read since: Standup notes' card, under its own id, takes its edit
       await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
       const split = within(await screen.findByTestId('editor-sheet'));
       await user.clear(split.getByLabelText('Title'));
       await user.type(split.getByLabelText('Title'), 'Standup');
       await user.click(split.getByRole('button', { name: 'Save' }));
-      await editorGone();
+      await waitForEditorToLeave();
 
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
         { title: weekly.title, content: weekly.content },
@@ -480,7 +481,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
       expect(await notification()).toEqual({ message: 'Prompt saved', sub: 'Standup' });
-      await editorGone();
+      await waitForEditorToLeave();
       expect((await storedPrompts()).map(({ id, title, content }) => ({ id, title, content }))).toEqual([
         { id: SHARED, title: weekly.title, content: weekly.content },
         { id: SHARED, title: 'Standup', content: standup.content },
@@ -499,7 +500,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
       expect(await notification()).toEqual({ message: 'Prompt saved', sub: 'Weekly' });
-      await editorGone();
+      await waitForEditorToLeave();
       expect(cardTitles()).toEqual(['Old notes', 'Standup notes', 'Weekly']);
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
         { title: 'Weekly', content: weekly.content },
@@ -551,7 +552,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
       await user.click(editor.getByRole('button', { name: 'Cancel' }));
 
-      await editorGone();
+      await waitForEditorToLeave();
       await waitFor(() => { expect(screen.getByRole('button', { name: 'Edit Standup notes' })).toHaveFocus(); });
     });
 
@@ -571,7 +572,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
       await user.click(editor.getByRole('button', { name: 'Delete prompt' }));
       await user.click(await screen.findByRole('button', { name: /^delete$/i }));
-      await editorGone();
+      await waitForEditorToLeave();
 
       expect(await notification()).toEqual({ message: 'Prompt deleted', sub: 'Standup notes' });
       // The row of the shared id shows Weekly report now
@@ -726,7 +727,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.type(editor.getByLabelText('Title'), 'Weekly');
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
-      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect(await screen.findByText('Prompt saved', {}, EDITOR_LEAVES)).toBeInTheDocument();
       expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
         { title: 'Weekly', content: weekly.content, category: 'Work' },
         { title: standup.title, content: standup.content, category: 'Work' },
@@ -752,7 +753,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.type(editor.getByLabelText('Title'), 'Standup');
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
-      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect(await screen.findByText('Prompt saved', {}, EDITOR_LEAVES)).toBeInTheDocument();
       expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
         { title: weekly.title, content: weekly.content, category: 'Work' },
         { title: 'Standup', content: standup.content, category: 'Work' },
@@ -877,7 +878,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
         });
         act(() => { within(screen.getByTestId('editor-sheet')).getByRole('button', { name: 'Cancel' }).focus(); });
         await user.keyboard('{Enter}');
-        await editorGone();
+        await waitForEditorToLeave();
         // The row of the shared id, read again, shows Weekly report
         expect(await screen.findByRole('button', { name: 'Weekly report, 2 uses. Open' })).toBeInTheDocument();
 
