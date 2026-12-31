@@ -460,7 +460,7 @@ describe('Element picker: the path of an element whose twin differs only further
   /** The pick, once checked: its selector matches the element alone, and so does its configuration code's */
   const expectPickKept = async (element: HTMLElement): Promise<string> => {
     const data = pick(element);
-    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector)).toBeNull();
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector, document.createElement('textarea'))).toBeNull();
     expectSelectorNamesOnly(data, element);
 
     const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(customSiteOf(data)));
@@ -511,6 +511,18 @@ describe('Element picker: the path of an element whose twin differs only further
 
     expect(selector.length).toBeLessThanOrEqual(300);
     expect(selector).toMatch(/^section:nth-of-type\(2\) > \* > .* > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > button$/);
+  });
+
+  // My-Prompt-Manager-891m: a `*` for the level of the article would match the second section's aside too
+  it('leaves in a path too long the level that tells the element from its twin, however long that leaves it', () => {
+    const section = `<section><div><article>${nested(20, button(), true)}</article><aside>${nested(20, button(), true)}</aside></div></section>`;
+    document.body.innerHTML = `<main>${section.repeat(2)}</main>`;
+    const [, , third] = Array.from(document.querySelectorAll('button'));
+
+    const data = pick(third);
+
+    expect(data.selector).toMatch(/^section:nth-of-type\(2\) > \* > article > /);
+    expectSelectorNamesOnly(data, third);
   });
 
   // privacy-policy.md: the selector uses the id of an element up to four levels above the one picked
@@ -605,6 +617,24 @@ describe('Element picker: the path of an element whose twin differs only further
       expect(searched.length).toBeLessThanOrEqual(20);
       expect(new Set(searched).size).toBe(searched.length);
     });
+  });
+
+  // My-Prompt-Manager-891m: the box is in the page, whose scripts read it, and the log of a warning keeps the same path
+  it.each([
+    ['a user id, a session id and a text', ['user-1234', UUID, 'ask the bot'], 'section > div > button'],
+    ['one that a pick keeps, on the section', ['composer', UUID, 'ask the bot'], '#composer > div > button']
+  ])('shows, as the pointer moves, a path with no id that a pick does not keep: %s', (_case, [section, div, own], path) => {
+    document.body.innerHTML = `<section id="${section}"><div id="${div}"><button id="${own}"></button></div></section>`;
+    const picker = new ElementPicker();
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(document.querySelector('button'));
+
+    picker.activate();
+    userMoves();
+    const box = document.getElementById('mpm-element-info')?.textContent;
+    picker.deactivate();
+    elementFromPoint.mockRestore();
+
+    expect(box).toContain(`Selector:${path}Click`);
   });
 
   it('stays five levels long when no path matches the element, taken out of the page before the click', () => {

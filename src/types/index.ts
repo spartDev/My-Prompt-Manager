@@ -287,8 +287,8 @@ export interface ElementFingerprint {
     generatedAt: number; // Timestamp when fingerprint was created
     /**
      * The address of the page the element was picked on, which a pick no longer keeps (ticket
-     * My-Prompt-Manager-je37): nothing that finds the element reads it. A fingerprint stored before
-     * can hold it; a configuration code never does
+     * My-Prompt-Manager-je37): nothing that finds the element reads it, though that one is there marks a
+     * pick stored before, up to 2.0.1 (findElement); a configuration code never holds it
      */
     url?: string;
     confidence: 'high' | 'medium' | 'low'; // Estimated uniqueness
