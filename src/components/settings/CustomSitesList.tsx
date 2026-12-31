@@ -1,9 +1,14 @@
-import type { FC, Ref } from 'react';
+import { type ComponentProps, type FC, type Ref, useCallback, useId, useLayoutEffect } from 'react';
 
 import { useClipboard } from '../../hooks/useClipboard';
+import { useHostGrants } from '../../hooks/useHostGrants';
+import { useSitePermissions } from '../../hooks/useSitePermissions';
+import { type HostGrants, readLostSiteAccess } from '../../services/hostGrants';
 import type { CustomSite } from '../../types';
+import { ignoreHeldSpace, keyboardOnAnElement } from '../../utils/keyboard';
 import { CustomSiteIcon } from '../icons/SiteIcons';
 
+import { GrantSwitches } from './HostGrantSwitches';
 import SiteRow from './SiteRow';
 
 interface CustomSitesListProps {
@@ -28,6 +33,54 @@ interface CustomSitesListProps {
 
 const NONE_SAVING: ReadonlySet<string> = new Set();
 
+/**
+ * One custom site's row. While the site is on and the user has taken its access back in Chrome
+ * (readLostSiteAccess), its switch stays on, as the user's choice, and the row says that the access is off,
+ * with the switch that asks Chrome for it again, as a host to grant's (My-Prompt-Manager-tr4z). Nothing is
+ * said of a site that is off, nor when Chrome cannot be read; once the access is back, the row is as before.
+ */
+const CustomSiteRow: FC<ComponentProps<typeof SiteRow>> = (props) => {
+  const { hostname, isEnabled, rowId } = props;
+  const id = useId();
+  const { requestLostSiteAccess } = useSitePermissions();
+  const { grants, readFailed, readAgain } = useHostGrants(useCallback(async (): Promise<HostGrants> => {
+    const lost = await readLostSiteAccess(hostname);
+    return lost ? { [lost.address]: false } : {};
+  }, [hostname]));
+  const lost = isEnabled && !readFailed ? Object.keys(grants ?? {}) : [];
+
+  // The switch that asks goes once the access is back, with the keyboard if it has it: the row's own switch
+  // takes it (When the control with the keyboard leaves, docs/DESIGN_GUIDELINES.md). Read while rendering,
+  // before the commit removes it. A Space still held presses nothing there, as the switch does for an Enter: it
+  // would turn the site off
+  const accessId = `${id}-access`;
+  const hadKeyboard = document.getElementById(accessId)?.contains(document.activeElement) === true;
+  useLayoutEffect(() => {
+    if (hadKeyboard && rowId && !keyboardOnAnElement()) {
+      ignoreHeldSpace();
+      document.getElementById(rowId)?.querySelector<HTMLElement>('[role="switch"]')?.focus();
+    }
+  });
+
+  return (
+    <SiteRow {...props} switchDescribedBy={lost.length > 0 ? `${id}-off` : undefined}>
+      {lost.length > 0 && (
+        <div id={accessId}>
+          <GrantSwitches
+            hosts={lost}
+            keptHosts={lost}
+            grants={grants}
+            readFailed={readFailed}
+            readAgain={readAgain}
+            ask={() => requestLostSiteAccess(hostname)}
+            siteOffId={`${id}-off`}
+          />
+        </div>
+      )}
+    </SiteRow>
+  );
+};
+
 /** The custom sites, one row each after the Platforms, with Export and Remove in each row's menu */
 const CustomSitesList: FC<CustomSitesListProps> = ({
   customSites,
@@ -45,7 +98,7 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
   return (
     <>
       {customSites.map((site) => (
-        <SiteRow
+        <CustomSiteRow
           key={site.hostname}
           hostname={site.hostname}
           name={site.displayName}

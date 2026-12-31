@@ -110,6 +110,37 @@ describe('useSitePermissions', () => {
     });
   });
 
+  describe('requestLostSiteAccess', () => {
+    it('asks for what was taken back, and tells the service worker once granted', async () => {
+      await chrome.storage.local.set({ grantedPermissions: ['http://ollama.lan/*'] });
+      const { result } = renderHook(() => useSitePermissions());
+
+      await expect(result.current.requestLostSiteAccess('ollama.lan')).resolves.toBe(true);
+
+      expect((chrome.permissions.request as unknown as Mock).mock.calls).toEqual([[{ origins: ['http://ollama.lan/*'] }]]);
+      expect((chrome.runtime.sendMessage as unknown as Mock).mock.calls).toEqual([[{ type: 'REQUEST_PERMISSION', data: { origins: ['http://ollama.lan/*'] } }]]);
+    });
+
+    it('given back meanwhile in Chrome, it asks nothing', async () => {
+      tabsOpen([], ['https://ollama.lan/*']);
+      const { result } = renderHook(() => useSitePermissions());
+
+      await expect(result.current.requestLostSiteAccess('ollama.lan')).resolves.toBe(true);
+
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+    });
+
+    it('resolves false when the user refuses, rejects when Chrome cannot be asked: the row says which', async () => {
+      const { result } = renderHook(() => useSitePermissions());
+
+      (chrome.permissions.request as unknown as Mock).mockResolvedValueOnce(false);
+      await expect(result.current.requestLostSiteAccess('ollama.lan')).resolves.toBe(false);
+      (chrome.permissions.request as unknown as Mock).mockRejectedValueOnce(new Error('This function must be called during a user gesture'));
+      await expect(result.current.requestLostSiteAccess('ollama.lan')).rejects.toThrow('user gesture');
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
   describe('injectIntoOpenTabs, for a site just saved', () => {
     it('asks the service worker for the content script in each loaded tab of the hostname, whatever its scheme and port', async () => {
       tabsOpen(['http://ollama.lan:3000/chat', 'https://ollama.lan/']);
