@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES, waitForEditorToLeave } from '../../test/utils/editorLeaves';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseRead, pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
@@ -378,7 +379,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
       keyboard.start();
       await pressSave(user);
       expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
-      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      await waitForEditorToLeave();
     };
 
     const promptsOfItsSheet = async (user: User, category: string): Promise<HTMLElement> => {
@@ -438,7 +439,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
 
       await pressSave(user);
 
-      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 3000 });
+      await waitForEditorToLeave();
       expect(await row()).toHaveFocus();
       expect(keyboard.onDocument()).toEqual([]);
     });
@@ -486,12 +487,12 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
     await pressSave(user);
 
     expect(await within(editorSheet()).findByRole('button', { name: 'Saved' })).toBeInTheDocument();
-    expect(await screen.findByText('Error Loading Data')).toBeInTheDocument();
+    expect(await screen.findByText('Error Loading Data', {}, EDITOR_LEAVES)).toBeInTheDocument();
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
     expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => { expect(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }).closest('[data-testid="prompt-card"]')).toHaveTextContent('Projects'); });
-    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+    await waitForEditorToLeave();
     expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: `${DRAFT_EMAIL.content} more`, category: 'Projects' });
   });
 

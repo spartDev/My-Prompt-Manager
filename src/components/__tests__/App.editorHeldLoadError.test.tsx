@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES, waitForEditorToLeave } from '../../test/utils/editorLeaves';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
@@ -107,18 +108,6 @@ const undoWhoseReadFails = async (user: User, read: Read): Promise<void> => {
 
 /** Time for what should not come to show */
 const leaveRoom = (ms = 50): Promise<void> => act(async () => { await new Promise((resolve) => { setTimeout(resolve, ms); }); });
-
-/**
- * The longest a wait for the editor to leave lasts. From "Saved" it holds two timers, MOTION.savedPause (620 ms)
- * until the editor closes, then MOTION.sheetOut (340 ms) until its sheet unmounts: 925 to 1,027 ms measured at
- * loads of 3 to 200 on 10 cores, so Testing Library's default of 1 s could give up 8 to 11 ms before the sheet
- * left (My-Prompt-Manager-sq2i). The waits that hold one of the two, Error Loading Data after Save (up to
- * 650 ms) and the sheet after Try again (up to 335 ms), gave up as it left too once the worker was stopped for
- * 1.2 s. 3 s still fails an editor that never leaves before Vitest's 5 s for the test.
- */
-const EDITOR_LEAVES = { timeout: 3000 };
-const waitForEditorToLeave = (): Promise<void> =>
-  waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, EDITOR_LEAVES);
 
 /** The editor has closed on Error Loading Data, Try again with the keyboard, never on the document on the way */
 const expectErrorWithTheKeyboard = async (keyboard: KeyboardAtCommits): Promise<void> => {

@@ -74,6 +74,7 @@ What the test cleans up itself:
 | `src/test/utils/storageGates.ts` | Holds a read (`pauseRead`), a write (`pauseWrite`, the nth that sets a key) or a removal (`slowClear`) of the storage fake so another context acts meanwhile; `settle` lets the other contexts run, `settledWithin` fails a test whose operations wait on a lock that is never released |
 | `src/test/utils/InMemoryStorage.ts` | The storage fake, for a test that needs its own instance |
 | `src/test/utils/injectorStartTime.ts` | `startInjectorsAMinuteAgo`: a file that makes a `ContentScriptInjector` calls it once on the class it imported, so the injector does not take the test's tab for one left over from a reload |
+| `src/test/utils/editorLeaves.ts` | `waitForEditorToLeave()`: waits up to 3 s for the Prompt editor's sheet to unmount, on real timers; `EDITOR_LEAVES`, the same limit for a `findBy` of what shows as the editor closes, such as Error Loading Data after a save |
 | `src/test/utils/costRatio.ts` | `expectCostRatioUnder`: a cost as a ratio to a baseline timed in the same run ("Time and load" below) |
 | `src/test/helpers/theme-helpers.ts` | Theme setup and toggle checks |
 
