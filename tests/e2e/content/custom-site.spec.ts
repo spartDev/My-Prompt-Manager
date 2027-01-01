@@ -360,7 +360,10 @@ test.describe('Content script on a custom site', () => {
       await target.locator('#notes').focus();
       await target.keyboard.press('Tab');
       await expect(icon).toBeFocused();
-      await expect(icon).toHaveCSS('outline', `${PILL[theme].accent} solid 2px`);
+      // One property at a time: the order of the computed `outline` changes from one Chromium to the next
+      await expect(icon).toHaveCSS('outline-color', PILL[theme].accent);
+      await expect(icon).toHaveCSS('outline-style', 'solid');
+      await expect(icon).toHaveCSS('outline-width', '2px');
       await expect(icon).toHaveCSS('background-color', PILL[theme].rest);
       await target.screenshot({ path: `${SCREENSHOT_DIR}/icon-focus-${theme}.png`, clip: ICON_AREA, animations: 'disabled' });
     });
