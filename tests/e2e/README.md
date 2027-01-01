@@ -259,7 +259,7 @@ It needs Docker (Docker Desktop, or colima). It runs the committed HEAD, not you
 
 ## 📸 Proof screenshots
 
-A spec that takes proof screenshots for a pull request passes `animations: 'disabled'` to `page.screenshot()`, or the picture can catch a transition halfway (a tab still highlighted, an icon mid-fade). It writes them under `test-results/<topic>/` (`const SCREENSHOT_DIR = 'test-results/<topic>'`), as `<name>-light.png` and `<name>-dark.png`; `scripts/pr-assets.sh <topic> test-results/<topic>/*.png` pushes them and prints the markdown for the pull request.
+A spec that takes proof screenshots for a pull request passes `animations: 'disabled'` to `page.screenshot()`, or the picture can catch a transition halfway (a tab still highlighted, an icon mid-fade). It writes them under `test-results/<topic>/` (`const SCREENSHOT_DIR = 'test-results/<topic>'`), as `<name>-light.png` and `<name>-dark.png` (a test that loops over `ONE_THEME` writes the dark ones only with `E2E_BOTH_THEMES=1`); `scripts/pr-assets.sh <topic> test-results/<topic>/*.png` pushes them and prints the markdown for the pull request.
 
 ## 🎯 Migration Guide
 
