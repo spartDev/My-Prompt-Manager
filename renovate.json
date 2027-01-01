@@ -231,7 +231,7 @@
   "prConcurrentLimit": 5,
   "prHourlyLimit": 0,
   "prCreation": "immediate",
-  "rebaseWhen": "behind-base-branch",
+  "rebaseWhen": "conflicted",
   "semanticCommits": "enabled",
   "commitMessagePrefix": "chore(deps):",
   "commitMessageAction": "update",

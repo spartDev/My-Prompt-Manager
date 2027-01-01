@@ -90,11 +90,10 @@ jobs:
           echo "Extension package:"
           ls -lh *.zip 2>/dev/null || echo "No extension package found"
 
-  # Performance and extended testing
+  # Performance and extended testing, beside the validation: it uses nothing of it, and the artifacts wait for both
   performance:
     name: 📈 Performance Testing
     runs-on: ubuntu-latest
-    needs: validate
     steps:
       - name: 🛎️ Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
