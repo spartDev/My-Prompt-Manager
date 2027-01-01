@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 import type { Category, Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/library-shell';
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
@@ -125,7 +126,9 @@ test.describe('App shell and Library on the tokens', () => {
       await expect(page.getByRole('banner')).toHaveCSS('border-bottom-color', TRANSPARENT);
       await expect(page.getByRole('navigation', { name: 'Main navigation' })).toHaveCSS('border-top-color', colors.strong);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`in a narrow side panel New ends the search row and the title keeps one line (${theme})`, async ({ page, storage, extensionId }) => {
       await openLibrary(page, storage, extensionId, { theme, surface: 'sidepanel' });
       // The narrowest a Chrome side panel gets
@@ -159,6 +162,10 @@ test.describe('App shell and Library on the tokens', () => {
       await newButton.click();
       await expect(page.getByRole('heading', { name: 'New prompt', exact: true })).toBeVisible();
     });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
 
     test(`search, pills, tabs and cards take the ${theme} colors of the reference canvas`, async ({ page, storage, extensionId }) => {
       await openLibrary(page, storage, extensionId, { theme });

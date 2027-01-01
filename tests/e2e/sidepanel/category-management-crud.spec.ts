@@ -5,6 +5,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { CategoryManagerPage, SHEET_DISMISSALS } from '../pages/CategoryManagerPage';
 import { LibraryPage } from '../pages/LibraryPage';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 type SeedOptions = Parameters<typeof seedLibrary>[1];
 
@@ -355,7 +356,7 @@ test.describe('Category Management - Core CRUD Operations', () => {
 
     // An entry that is not a Category, stored before Work, counts in Work's stored place and shows
     // nowhere: Undo shows Work where a fresh read does, on both screens (My-Prompt-Manager-d8e9)
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`Undo puts the Category back where a fresh read shows it, an entry that is not a Category stored before it (${theme})`, async ({ page, storage, extensionId }) => {
         const uncategorized = createCategorySeed({ id: 'default-category', name: DEFAULT_CATEGORY });
         const work = createCategorySeed({ id: 'work', name: 'Work', color: '#0F766E' });

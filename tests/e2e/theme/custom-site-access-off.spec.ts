@@ -21,6 +21,9 @@
  * with chrome.permissions.remove, which the extension hears the same way. A refusal and a prompt left open are
  * a stand-in for chrome.permissions.request in the page. Light and dark, the popup and the side panel at 320 px:
  * screenshots in test-results/custom-site-access-off/, or in the folder SITE_ACCESS_SCREENSHOTS names.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import AxeBuilder from '@axe-core/playwright';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -34,6 +37,7 @@ import { fillAddress } from '../utils/customSiteAddress';
 import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { isGranted, launchWithOptionalGrant, type OptionalGrantInstall, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.SITE_ACCESS_SCREENSHOTS ?? 'test-results/custom-site-access-off';
 const ICON = '.prompt-library-icon-base';
@@ -226,7 +230,9 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
       await isAsOpened(site);
       expect(await stored()).toEqual(before);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`refused, it says so and can be asked again; pressed while Chrome asks, it asks nothing more (${theme})`, async ({ page, storage, extensionId, context }) => {
       await start(context, storage, theme, NOTES, [HTTPS]);
       for (const surface of ['popup', 'sidepanel'] as const) {

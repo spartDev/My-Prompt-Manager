@@ -8,7 +8,7 @@
  *   side panels of 320 x 500 and 360 x 600, light and dark. It covers neither the close button
  *   (visible, the topmost element at its center, a trial click lands on it) nor any control of the
  *   step (the Packs, the dots, Back, the primary button). It is an alert, and the keyboard stays on
- *   the primary button. Six screenshots, error-<surface>-<w>x<h>-<theme>.png, in
+ *   the primary button. Three screenshots, error-<surface>-<w>x<h>-<theme>.png, in
  *   WELCOME_FAILURE_SCREENSHOTS (test-results/welcome-add-failure when unset).
  * - AC3: it stays until the user acts: the same element, still there 10s after it shows with no
  *   input. Try again, the store still full, shows it again; with room again, Try again adds the
@@ -24,7 +24,7 @@
  *   of the brand (the logo and the name), at 320 x 500 and 400 x 500 too, light and dark.
  * - Round 2: a Pack toggled after a refused add moves nothing (the title, the text and every Pack stay
  *   put), and a double-click on Product's lower half leaves Writing selected, in the popup (400 x 500)
- *   and a side panel of 320 x 500, light and dark. Four screenshots, toggled-<surface>-<w>x<h>-<theme>.png.
+ *   and a side panel of 320 x 500, in light. Two screenshots, toggled-<surface>-<w>x<h>-<theme>.png.
  * - AC3: Enter on Try again, the add refused again: the keyboard is on the Try again of the failure
  *   Notification now on screen, its ring drawn whole, never on the body. One screenshot,
  *   error-try-again-refused-again-focus-popup-400x500-light.png.
@@ -34,7 +34,7 @@
  * - Enter held on Try again: the primary button has the keyboard while the add runs, then, refused
  *   again, the new Try again, `:focus-visible`; the repeats press nothing, so the add is refused once.
  *   With room, Enter on that Try again: the primary button, then the first card's Copy. Never on the
- *   document. Screenshots o9ro-refused-again-* and o9ro-done-*, four of each.
+ *   document. Screenshots o9ro-refused-again-* and o9ro-done-*, two of each.
  * - Escape on Try again: the Notification closes and the primary button has the keyboard, its ring
  *   drawn whole at 3:1 or more, never on the document; Enter there tries again. Screenshots
  *   o9ro-escape-*, four.
@@ -42,7 +42,7 @@
  * My-Prompt-Manager-f39l, in the popup (400 x 500) and a side panel of 320 x 500, light and dark: Back,
  * then ArrowLeft, pressed after the add is refused and before React renders its failure Notification
  * (by the page, as the refusal is logged: pressAsTheRefusalIsLogged), do nothing: it shows on the last
- * step, and the same press then moves back a step and hides it, there and at the last step again. Four
+ * step, and the same press then moves back a step and hides it, there and at the last step again. Two
  * screenshots, f39l-<surface>-<w>x<h>-<theme>.png, the last step after that Back.
  *
  * My-Prompt-Manager-0sip, on the same surfaces: Back, a dot and ArrowLeft pressed while the Packs are
@@ -52,8 +52,11 @@
  * then moves back a step and hides it. Four screenshots, 0sip-<surface>-<w>x<h>-<theme>.png, the step
  * during the add.
  *
- * 31 screenshots in all, in WELCOME_FAILURE_SCREENSHOTS: 6 error-*, 4 toggled-*, the one of 5lf AC3,
- * 12 o9ro-*, 4 f39l-* and 4 0sip-*.
+ * 20 screenshots in all, in WELCOME_FAILURE_SCREENSHOTS: 3 error-*, 2 toggled-*, the one of 5lf AC3,
+ * 8 o9ro-*, 2 f39l-* and 4 0sip-*.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 
@@ -67,6 +70,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { type FocusRing, focusedAsDrawn, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { backgroundWorker, emptyFiller, fillStorage } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.WELCOME_FAILURE_SCREENSHOTS ?? 'test-results/welcome-add-failure';
 
@@ -353,7 +357,7 @@ const expectStill = (now: StepLayout, then: StepLayout, what: string): void => {
 
 test.describe('The failure Notification of a refused add', () => {
   for (const { surface, file, width, height, close } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+    for (const theme of ONE_THEME) {
       test(`AC1: its whole text shows, clear of the brand, the close button, the step's title and its controls, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -425,7 +429,7 @@ test.describe('The failure Notification of a refused add', () => {
   // Review round 1 of My-Prompt-Manager-5lf, fix 2: once the failure has made room under the header, the
   // room stays while the step does, so the toggle that hides it moves nothing the pointer is on
   for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
-    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+    for (const theme of ONE_THEME) {
       test(`5lf round 2: a Pack toggled after a refused add moves nothing: the title, the text and every Pack stay put, and a double-click on Product's lower half leaves Writing selected, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         const product = packNamed('Product');
@@ -481,7 +485,7 @@ test.describe('The failure Notification of a refused add', () => {
   // failure Notification, hid nothing, and React then rendered it over the step the Welcome moved to. The
   // step stays locked until that render (My-Prompt-Manager-0sip)
   for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
-    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+    for (const theme of ONE_THEME) {
       test(`f39l: Back, then ArrowLeft, pressed after the add is refused and before its failure Notification renders, do nothing: it shows on the last step, and the same press then moves back a step and hides it, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -764,7 +768,7 @@ test.describe("The keyboard as the failure Notification's Try again leaves (My-P
   };
 
   for (const { surface, file, width, height } of O9RO_SURFACES) {
-    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+    for (const theme of ONE_THEME) {
       const combination = `${surface}-${String(width)}x${String(height)}-${theme}`;
 
       test(`Enter held on Try again: the primary button while the add runs, then the new Try again once refused again, or the first card's Copy once done; never the document, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
@@ -824,6 +828,10 @@ test.describe("The keyboard as the failure Notification's Try again leaves (My-P
         await animationsDone(page);
         await page.screenshot({ path: `${SCREENSHOTS_DIR}/o9ro-done-${combination}.png` });
       });
+    }
+
+    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+      const combination = `${surface}-${String(width)}x${String(height)}-${theme}`;
 
       test(`Escape on Try again: the Notification closes and the primary button has the keyboard, its ring drawn whole, never the document, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');

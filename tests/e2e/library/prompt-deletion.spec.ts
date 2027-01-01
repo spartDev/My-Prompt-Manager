@@ -20,7 +20,7 @@
  * editor and stayed until the write landed. The probe of tests/e2e/utils/keyboardProbe.ts, started with it,
  * never finds the keyboard on the document.
  *
- * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
+ * In light, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * PROMPT_DELETION_SCREENSHOTS (test-results/prompt-deletion when unset): library-write-held-<surface>-<theme>.png,
  * analytics-write-held-<surface>-<theme>.png and library-write-refused-<surface>-<theme>.png.
  */
@@ -34,6 +34,7 @@ import { LibraryPage } from '../pages/LibraryPage';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 import { analyticsWorkflows } from '../utils/workflows';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_DELETION_SCREENSHOTS ?? 'test-results/prompt-deletion';
@@ -225,7 +226,7 @@ const shoot = async (page: Page, name: string): Promise<void> => {
 
 test.describe('A Prompt deleted from the editor while its write runs', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`in the Library, the last Prompt of the active Category: its pill gone from the editor's close and never back, All with the keyboard (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { theme } });
         await page.addInitScript(holdTheNextPromptsWrite);

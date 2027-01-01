@@ -12,6 +12,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures/extension';
 import { openPlatform, openPromptSelector, promptRow, promptSelector } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/prompt-selector-scroll';
 
@@ -19,7 +20,7 @@ const SCREENSHOT_DIR = 'test-results/prompt-selector-scroll';
 const afterRepositioning = (page: Page) => page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
 
 test.describe('Prompt selector on a page that scrolls', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`stays open when the page scrolls and when the window resizes (${theme})`, async ({ context, storage }) => {
       await seedLibrary(storage, {
         prompts: [

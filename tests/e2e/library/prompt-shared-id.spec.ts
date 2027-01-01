@@ -49,6 +49,9 @@
  * no Undo, under "Weekly report". Screenshots quota-listed (both cards), quota-pinned (Standup notes pinned, Weekly
  * report not), quota-edited (Standup notes edited, Weekly report as it was) and quota-deleted (Weekly report left,
  * the Notification naming Standup).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -61,6 +64,7 @@ import { animationsDone } from '../utils/animations';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
 
@@ -91,7 +95,7 @@ const shoot = async (page: Page, height: number, name: string): Promise<void> =>
 
 test.describe('Two Prompts stored under one id (My-Prompt-Manager-3dh7)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): both listed; the second edited, the first stays as stored; the first deleted, the second stays`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await page.setViewportSize({ width, height });
@@ -163,7 +167,7 @@ const deleteFromItsEditor = async (page: Page, title: string): Promise<void> => 
 
 test.describe('Deleting one of two Prompts stored under one id, the list read while storage was full (My-Prompt-Manager-ejjq)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): refused once room is freed, the list read again; deleted again, the card chosen goes`, async ({ page, storage, extensionId, context }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: [WEEKLY, STANDUP, OLD], settings: { ...DEFAULT_SETTINGS, theme } });
         expect(await leaveRoom(await backgroundWorker(context), 10)).toBe(10);
@@ -251,7 +255,7 @@ const openSplitByAnEarlierDeletion = async (
 
 test.describe('Two Prompts stored under one id, given their ids by the read of an earlier deletion while the cards carry the shared one (My-Prompt-Manager-2jk9)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): deleting Standup notes is refused, Weekly report kept; deleted again, Standup notes goes`, async ({ page, storage, extensionId, context }) => {
         const standupId = await openSplitByAnEarlierDeletion({ page, storage, extensionId, context }, { entry, width, height, theme });
         await shoot(page, height, `split-listed-${surface}-${theme}.png`);
@@ -313,7 +317,9 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
         expect(edited[1]).toMatchObject({ id: standupId, title: 'Standup', content: STANDUP.content });
         await shoot(page, height, `split-edited-again-${surface}-${theme}.png`);
       });
+    }
 
+    for (const theme of ['light', 'dark'] as const) {
       // Most used keys a row by its Prompt's id and shows the last Prompt that bears it: Standup notes, while the cards
       // carry the shared id. The read as the refused editor closes gives Standup notes its own id, and the row of the
       // shared id, the same element, shows Weekly report: given the keyboard back, Enter opened Weekly report, a
@@ -368,7 +374,7 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
 // write, which the id alone sent to Weekly report, the first under it (My-Prompt-Manager-idcm)
 test.describe('Two Prompts stored under one id, storage still too full for the new id: each card writes its own Prompt (My-Prompt-Manager-idcm)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): Standup notes pinned, edited and deleted from its card, Weekly report as stored at each step`, async ({ page, storage, extensionId, context }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: [WEEKLY, STANDUP, OLD], settings: { ...DEFAULT_SETTINGS, theme } });
         // Room for a Pin (14 bytes at most), not for the new id

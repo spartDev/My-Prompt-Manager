@@ -19,7 +19,7 @@
  * parsing the file gives it back. The stored ids and names are read as JSON inside the page, where a lone
  * surrogate stays escaped, so their way back to the test cannot change them.
  *
- * Popup 400 x 500, light and dark. Screenshots in BACKUP_RESTORE_IDS_SCREENSHOTS
+ * Popup 400 x 500, in light. Screenshots in BACKUP_RESTORE_IDS_SCREENSHOTS
  * (test-results/backup-restore-ids when unset): <case>-<theme>.png.
  */
 import fs from 'node:fs/promises';
@@ -30,6 +30,7 @@ import type { Page } from '@playwright/test';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.BACKUP_RESTORE_IDS_SCREENSHOTS ?? 'test-results/backup-restore-ids';
 
@@ -115,7 +116,7 @@ test.describe('Backup restore: the ids of its Prompts and Categories', () => {
     await expect(page.getByTestId('category-row')).toHaveCount(3);
   };
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`two Categories of a Backup with one id, restored over the Library: both keep their names, colors and order (${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { prompts: sharedIdBackup.prompts, categories: [uncategorized, work, other], settings: { theme } });
       await openSettings(page, extensionId, theme);

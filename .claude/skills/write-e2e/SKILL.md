@@ -47,7 +47,7 @@ The profile stays in `.playwright-cli/profile` from one session to the next. To 
 
 - One behavior per test; its title says what the user gets.
 - Assert what the user sees or what is stored, with assertions that wait (`await expect(locator)...`). No `waitForTimeout` to let something happen; one is fair only to show that nothing happens.
-- Run a test in light and dark only if it reads what is drawn: a color, a contrast, a focus ring, a screenshot. Where the keyboard goes, what is saved and what is announced do not depend on the theme: one theme, light.
+- Run a test in light and dark only if it reads what is drawn: a color, a contrast, a focus ring. Where the keyboard goes, what is saved and what is announced do not depend on the theme: loop over `ONE_THEME` (`tests/e2e/utils/themes.ts`), light alone. `E2E_BOTH_THEMES=1` adds their dark screenshots for a pull request.
 - Same for the surfaces: the popup and the side panel both, only when the width or the surface changes the result.
 
 ## 5. Prove it

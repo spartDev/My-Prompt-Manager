@@ -25,6 +25,9 @@
  * Light and dark, in the popup (400 x 500) and a 320px side panel. Screenshots of each state in
  * HOST_GRANT_SCREENSHOTS (test-results/host-grant-switches when unset; Playwright empties test-results
  * at each run, so set it to a folder outside it to keep them).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 
 import type { Locator, Page } from '@playwright/test';
@@ -37,6 +40,7 @@ import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRi
 import { emulateForcedColors, holdForcedColors, systemColors } from '../utils/forcedColors';
 import { isGranted, launchWithOptionalGrant, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.HOST_GRANT_SCREENSHOTS ?? 'test-results/host-grant-switches';
 
@@ -206,7 +210,9 @@ test.describe('The switches of the hosts to grant, as built, before any grant', 
       expect(await isGranted(context, PERSONAL)).toBe(false);
       expect(await isGranted(context, WORK)).toBe(false);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`a switch asks Chrome for its own host in the user's gesture; refused, it stays off and says so (${theme})`, async ({ page, storage, extensionId, context }) => {
       await seedSettings(storage, theme);
       for (const surface of ['popup', 'sidepanel'] as const) {
@@ -335,7 +341,7 @@ test.describe('The switches of the hosts to grant, as built, before any grant', 
 });
 
 test.describe('The switches of the hosts to grant, granted as after the user\'s grant', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`both on; one turned off from Settings gives Chrome's grant back, and every open Settings follows (${theme})`, async () => {
       test.setTimeout(180_000);
       const install = await launchWithOptionalGrant();
@@ -391,7 +397,7 @@ test.describe('The switches of the hosts to grant, granted as after the user\'s 
 });
 
 test.describe('A Custom site kept at copilot.com, granted as after the user\'s grant (My-Prompt-Manager-64ld)', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`no press of the host's switch takes the grant; the Custom site's switch and the pages there agree; the site removed in another window, the host's switch is free at once and turns the access off (${theme})`, async () => {
       test.setTimeout(240_000);
       const install = await launchWithOptionalGrant();

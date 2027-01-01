@@ -34,7 +34,7 @@
  *   Category sheet says "Used by 3 prompts"; deleted, the filter goes back to All and the three show Uncategorized.
  *   The filter's pill has the keyboard once the editor has closed, Draft email's card having left it meanwhile.
  *
- * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600 (the first case and the Save before the
+ * In light, in the popup (400 x 500) and the side panel at 320 x 600 (the first case and the Save before the
  * read), the popup for the others. Screenshots in EDITOR_CATEGORY_UNDO_SCREENSHOTS (test-results/editor-category-undo when
  * unset): restore-held-<surface>-<theme>.png (the editor on Draft email in Uncategorized while the restore
  * is held), restore-landed-<surface>-<theme>.png (Work's chip chosen once it has landed),
@@ -57,6 +57,7 @@ import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { stopPageTimers } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.EDITOR_CATEGORY_UNDO_SCREENSHOTS ?? 'test-results/editor-category-undo';
 
@@ -247,7 +248,7 @@ const shoot = async (page: Page, name: string): Promise<void> => {
 
 test.describe('The editor on a Prompt whose deleted Category the Undo brings back (My-Prompt-Manager-nvfi)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`AC1, Undo then Edit while its restore is held (${surface.name}, ${theme}): the editor opens on Draft email in Uncategorized; the write let go, its chip follows it into Work, and Save, the Category untouched, keeps it there`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await openSurface(page, extensionId, surface, theme);
@@ -277,7 +278,7 @@ test.describe('The editor on a Prompt whose deleted Category the Undo brings bac
     }
   }
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`AC1, Edit then Undo from the editor's room (popup, ${theme}): Work's chip comes back chosen, and Save, the Category untouched, keeps Draft email in Work`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openSurface(page, extensionId, POPUP, theme);
@@ -358,7 +359,7 @@ test.describe('A Save pressed after Undo, before the restore\'s read lands (My-P
   };
 
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`AC1, the restore's write held, Save, then the write let go (${surface.name}, ${theme}): Draft email stays in Work, whose chip is chosen as the editor says Saved`, async ({ page, storage, extensionId }) => {
         await undoHeldUnderAChange(page, storage, extensionId, surface, theme);
 
@@ -398,7 +399,7 @@ test.describe('A Save pressed after Undo, before the restore\'s read lands (My-P
     await expectClosedAndStoredIn(page, storage, 'Writing');
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`Work renamed Projects from the side panel while the popup's editor is open on Draft email (${theme}): Save keeps it in Projects, whose chip is chosen as the editor says Saved`, async ({ page, storage, extensionId, context }) => {
       await page.clock.install();
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -480,7 +481,7 @@ test.describe('A Save pressed after Undo, before the restore\'s read lands (My-P
     }
   ] as const;
   for (const { name, change, apply, category, after } of CHANGES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`Work ${change} from the side panel, the popup's Library filter on Work and its editor on one of its three Prompts, then Save (${theme}): the three are in ${category}, the filter on ${after.filter}; never on the document`, async ({ page, storage, extensionId, context }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: THREE_IN_WORK, settings: { ...DEFAULT_SETTINGS, theme } });
         await openSurface(page, extensionId, POPUP, theme, THREE_IN_WORK.length);

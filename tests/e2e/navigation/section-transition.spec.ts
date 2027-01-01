@@ -14,6 +14,7 @@ import { EASE, MOTION } from '../../../src/theme/motion';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { SECTION_HEADINGS, type Section, tabNavigation } from '../utils/navigation';
 import { createPromptSeed, createUsageHistory, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/section-transition';
 
@@ -69,7 +70,7 @@ const JOURNEY: Array<[Section, 'section-from-right' | 'section-from-left']> = [
 ];
 
 test.describe('Section transition', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`each Section slides in from the side of its tab and keeps the keyboard on it (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
       const section = page.getByTestId('section');

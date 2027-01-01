@@ -12,11 +12,11 @@
  * (the screen, Try again with the keyboard), in WELCOME_LOAD_ERROR_SCREENSHOTS
  * (test-results/welcome-load-error when unset).
  *
- * CR26 of PR #607, light and dark: the Categories are part of that read. Both reads fail after the
+ * CR26 of PR #607, in light: the Categories are part of that read. Both reads fail after the
  * Packs are stored, then the first Try again reads the Prompts and fails on the Categories: Error
  * Loading Data stays, with Try again, and no Prompt card shows on the way, so the Library never shows
  * without its Categories; the next Try again lists the Packs' Prompts, with their Categories in the
- * Library filter and on each card. One screenshot per theme, load-error-categories-<theme>.png (the
+ * Library filter and on each card. One screenshot, load-error-categories-light.png (the
  * screen after the failed read of the Categories, at rest), in the same folder.
  *
  * AC4 of My-Prompt-Manager-ou48: Start empty at a first opening whose read of the Categories fails
@@ -29,6 +29,9 @@
  * My-Prompt-Manager-s4jk: the same read held until that editor is open with a title typed, then refused. The
  * editor stays, with its title; Discard closes it on Error Loading Data, the keyboard on Try again, which
  * brings the empty Library, "Write your first prompt" with the keyboard.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -40,6 +43,7 @@ import { PACKS } from '../../../src/welcome/packs';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { expect, test } from '../fixtures/extension';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.WELCOME_LOAD_ERROR_SCREENSHOTS ?? 'test-results/welcome-load-error';
 
@@ -245,7 +249,7 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
     });
   }
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`CR26 (${theme}): Try again reads the Prompts but not the Categories; Error Loading Data stays with Try again, the Library never shown in between, and the next Try again lists the ${String(DEFAULT_COUNT)} Prompts with the Packs' Categories`, async ({ page, storage, extensionId }) => {
       await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 0 }, settings: { ...DEFAULT_SETTINGS, theme } });
       // Both reads fail after the add; at the first Try again the Prompts are read and the Categories are not

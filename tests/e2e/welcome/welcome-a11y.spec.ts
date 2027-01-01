@@ -32,6 +32,9 @@
  *   and the primary button in view (My-Prompt-Manager-ojz.19, AC2). Where the Packs fit, no cue.
  *   Light and dark screenshots in WELCOME_A11Y_SCREENSHOTS
  *   (test-results/welcome-a11y when unset).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -47,6 +50,7 @@ import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { expect, test } from '../fixtures/extension';
 import { focusRingOf, pixelsOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { createPromptSeed } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 import { expectPlatformsRowWhole, PLATFORMS_CAPTION } from '../utils/welcomePlatforms';
 
 const OUTPUT_DIR = 'test-results/welcome';
@@ -530,7 +534,7 @@ test.describe('The Welcome for keyboard and screen-reader users', () => {
   }
 
   for (const surface of ['popup', 'sidepanel'] as const) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const { width, height } = SURFACES[surface];
 
       test(`step 2 says Variable: its title and text verbatim, and no "blank" in its innerText nor in any accessible name, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ page, storage, extensionId }) => {

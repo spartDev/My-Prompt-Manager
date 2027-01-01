@@ -30,6 +30,9 @@
  * new-category-after-escape-<surface>-<theme>.png, new-category-after-cancel-<surface>-<theme>.png,
  * chip-picked-while-creating-<surface>-<theme>.png, new-category-after-escape-on-cancel-<surface>-<theme>.png,
  * escape-while-adding-<surface>-<theme>.png and escape-held-through-create-<surface>-<theme>.png.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -44,6 +47,7 @@ import { animationsDone } from '../utils/animations';
 import { focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.EDITOR_NEW_CATEGORY_SCREENSHOTS ?? 'test-results/editor-new-category';
 
@@ -236,7 +240,9 @@ test.describe('The new Category row of the Prompt editor', () => {
         await expectNewCategoryWithTheKeyboard(page, newCategory, `New category after a press on Cancel (${surface.name}, ${theme})`);
         expect((await storage.getCategories()).map((category) => category.name)).not.toContain('Draft');
       });
+    }
 
+    for (const theme of ONE_THEME) {
       test(`keeps the chip picked while the row creates its Category: the Category created joins unchosen, the chip picked keeps the keyboard, and Save writes it (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         const sheet = await openEditor(page, extensionId, surface, theme);
@@ -278,7 +284,9 @@ test.describe('The new Category row of the Prompt editor', () => {
         const saved = (await storage.getPrompts()).find((prompt) => prompt.title === 'Weekly report');
         expect(saved?.category).toBe('Writing');
       });
+    }
 
+    for (const theme of ['light', 'dark'] as const) {
       // My-Prompt-Manager-oaa2: Escape on any of the row's buttons closes the row, as in its name
       test(`closes with Escape on Change color, Add or Cancel, giving the keyboard back to "New category", its ring whole and 3:1 or more, never on the document; the editor stays, with no "Discard changes?" (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
@@ -308,7 +316,9 @@ test.describe('The new Category row of the Prompt editor', () => {
         }
         expect((await storage.getCategories()).map((category) => category.name)).not.toContain('Draft');
       });
+    }
 
+    for (const theme of ONE_THEME) {
       // My-Prompt-Manager-oaa2: a held Escape closes the row and nothing more (ignoreHeldEscape)
       test(`closes only the row when Escape is held in its name or on Add: the repeats, on "New category", neither ask "Discard changes?" nor close the editor; let go, the next Escape closes it (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });

@@ -20,7 +20,7 @@
  * as the sheet turns inert, a microtask after the commit that closes the editor: the landing already has
  * it there. The landing matches :focus-visible.
  *
- * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
+ * In light, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * EDITOR_WAY_BACK_SCREENSHOTS (test-results/editor-way-back when unset): after-delete-<surface>-<theme>.png,
  * after-escape-<surface>-<theme>.png, after-save-<surface>-<theme>.png,
  * analytics-after-delete-<surface>-<theme>.png and after-held-enter-<surface>-<theme>.png.
@@ -35,6 +35,7 @@ import { LibraryPage } from '../pages/LibraryPage';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 import { analyticsWorkflows } from '../utils/workflows';
 
 const SCREENSHOTS_DIR = process.env.EDITOR_WAY_BACK_SCREENSHOTS ?? 'test-results/editor-way-back';
@@ -137,7 +138,7 @@ const shoot = async (page: Page, name: string): Promise<void> => {
 
 test.describe('The keyboard as the Prompt editor closes', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`Delete prompt from the keyboard: All has it from the commit that closes the editor, never on the document (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { theme } });
         const library = await openLibrary(page, extensionId, surface, theme);

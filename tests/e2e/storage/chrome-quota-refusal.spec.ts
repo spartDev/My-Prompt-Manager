@@ -8,7 +8,7 @@
  * test records Chrome's message from an extension page, and the extension must read it as a quota
  * refusal (isQuotaRefusal of src/utils/storageQuota.ts), so a Chrome that changes it fails here. The
  * second holds a save's write after its quota check, fills the store from the service worker meanwhile,
- * then lets the write go: Chrome refuses it, and the storage warning opens, light and dark
+ * then lets the write go: Chrome refuses it, and the storage warning opens, in light
  * (test-results/chrome-quota-refusal/).
  */
 
@@ -18,6 +18,7 @@ import { isQuotaRefusal } from '../../../src/utils/storageQuota';
 import { expect, test } from '../fixtures/extension';
 import { seedLibrary } from '../utils/storage';
 import { backgroundWorker } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/chrome-quota-refusal';
 
@@ -99,7 +100,7 @@ test.describe("Chrome's own refusal of a write past its quota", () => {
     expect(isQuotaRefusal(new Error(recorded.viaPromise ?? ''))).toBe(true);
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`a save whose write Chrome refuses, the store filled after its quota check, opens the storage warning (${theme})`, async ({ page, context, storage, extensionId, extensionErrors }) => {
       // The editor logs the refusal of its save twice, as the save's and as its form's
       extensionErrors.allow('Failed to save prompt', 'Chrome refuses the write of the Prompts, the store filled to the byte before it lands');

@@ -8,7 +8,7 @@
  * Analytics, whose Section header puts the button 16px from the top, its whole height. A pointer
  * resting there held the Notification's time, and a click there was lost.
  *
- * In a side panel 320, 360 and 400px wide, light and dark, two Notifications too long for their room:
+ * In a side panel 320, 360 and 400px wide, in light, two Notifications too long for their room:
  * - the Library: "Prompt copied", the sub a Prompt title too long for one line;
  * - Categories: "Category deleted", the sub a 49-character name, then Undo.
  * From the frame the pill is put in to the frame it leaves, its entrance included, every pixel of the
@@ -43,6 +43,7 @@ import type { Category, Prompt } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.NOTIFICATION_CLOSE_SCREENSHOTS ?? 'test-results/notification-close-button';
 
@@ -353,7 +354,7 @@ const subAt = (width: number): string => (width < 360 ? 'its sub whole on lines 
 
 test.describe('The side panel\'s close button under a Notification as wide as its room', () => {
   for (const width of SIDE_PANEL_WIDTHS) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the Library: "Prompt copied", ${subAt(width)}, covers no pixel of the close button in any frame, 8px clear of it (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts, categories, settings: { theme } });
         await openSidePanel(page, extensionId, width, theme);
@@ -445,7 +446,7 @@ test.describe('The side panel\'s close button under a Notification as wide as it
   ] as const;
 
   for (const width of SIDE_PANEL_WIDTHS) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`from Section to Section under a wide Notification already resting: no pixel of the close button under it in any frame of the slides, from the left or the right (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts, categories, settings: { theme } });
         await openSidePanel(page, extensionId, width, theme);
@@ -516,7 +517,7 @@ test.describe('The side panel\'s close button under a Notification as wide as it
   }
 
   // The popup has no close button: the same Notification stays centered, as wide as the screen less 16px a side
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the popup: "Prompt copied", its sub cut, stays centered, 16px from each edge (popup 400 x 500, ${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { prompts, categories, settings: { theme } });
       await page.setViewportSize({ width: 400, height: 500 });

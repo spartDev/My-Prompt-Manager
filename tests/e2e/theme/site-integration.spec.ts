@@ -24,6 +24,7 @@ import { animationsDone, focusRingOf, RING_TOLERANCE, ringSides } from '../utils
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/site-integration';
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
@@ -449,9 +450,7 @@ const backdropOf = (locator: Locator) =>
   }, TRANSPARENT);
 
 test.describe('Site integration Settings on the tokens', () => {
-  for (const theme of ['light', 'dark'] as const) {
-    const colors = EXPECTED[theme];
-
+  for (const theme of ONE_THEME) {
     // My-Prompt-Manager-76r.2: a switch is one change, saved at once; a save storage refuses is said
     test(`a Platform switch is saved at once, and one that cannot be saved goes back and says so (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
       extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject, then turns a switch');
@@ -478,6 +477,10 @@ test.describe('Site integration Settings on the tokens', () => {
       await notification.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
       await page.screenshot({ path: `${SCREENSHOT_DIR}/save-failed-${theme}.png` });
     });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
 
     test(`the Platforms are rows of one card on bg-app, one switched off shows its logo greyed and dimmed (${theme})`, async ({ page, storage, extensionId }) => {
       const section = await openSiteIntegration(page, storage, extensionId, theme);
@@ -627,7 +630,11 @@ test.describe('Site integration Settings on the tokens', () => {
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/scheme-without-colon-${surface}-${theme}.png` });
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-v4yo: the error was a plain paragraph, so a screen reader heard nothing after a
       // refused Add Site, and the field was not marked invalid
       test(`a refused address marks the field invalid, described by the error, which is an alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
@@ -667,7 +674,12 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(url).not.toHaveAttribute('aria-describedby');
         await expect(section.getByRole('alert')).toHaveCount(0);
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-klsg: Add Site was disabled while Chrome asked for the permission, and Chrome
       // takes the keyboard from a disabled button: pressed with Enter, then refused, it left the keyboard
       // on the page. It follows the Loading State, Cancel and Pick Element waiting with it
@@ -865,7 +877,11 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(added).toHaveCSS('outline-color', colors.accent);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-granted-${surface}-${theme}.png` });
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // PR #815 review: an Enter held on Add Site went on repeating once the switch of the site added had
       // the keyboard, and its repeats pressed that switch, saving the site off
       test(`Enter held on Add Site: its repeats press nothing once the switch of the site added has the keyboard, the site stays on; a fresh Enter turns it off (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
@@ -979,7 +995,12 @@ test.describe('Site integration Settings on the tokens', () => {
           await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
         });
       }
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and
       // a new form could ask Chrome again, and the fields stayed editable though the site added is what
       // they held at the press
@@ -1091,7 +1112,11 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(pick.locator('.animate-spin')).toHaveCount(0);
         await expectNeverOnTheDocument(page, 'Pick Element, refused');
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-b5qn: the error was a plain paragraph, so a screen reader heard nothing when the
       // Element picker could not start. It describes Pick Element, which takes no entry and so is never
       // marked invalid
@@ -1143,7 +1168,12 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(section.getByRole('alert')).toHaveText(refused);
         await expect(pick).toHaveAccessibleDescription(refused);
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-ovxt: on a page Chrome lets no extension into, Pick Element asked Chrome for its
       // origin, which Chrome cannot grant, and said "Permission denied. Please grant access...". It says
       // why, asking Chrome nothing, in the alert that describes Pick Element, and logs no error
@@ -1183,7 +1213,11 @@ test.describe('Site integration Settings on the tokens', () => {
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/pick-element-out-of-reach-${surface}-${theme}.png` });
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       test(`a refused configuration code marks the field invalid, described by the error, which is an alert, and a second refusal a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Import Configuration')).click();
@@ -1234,7 +1268,12 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(code).not.toHaveAttribute('aria-describedby');
         await expect(drawer.getByRole('alert')).toHaveCount(0);
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       test(`an export the clipboard refuses leaves its code in the import field, said by a polite status in the accent colors, never an alert, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export cannot copy its code');
         await refuseTheClipboard(page);
@@ -1282,7 +1321,11 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(drawer.getByRole('alert')).toHaveCount(0);
         await expect(code).not.toHaveAttribute('aria-invalid');
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // The field is marked only for a refusal of the code itself: a valid code whose import Chrome
       // then refuses is an alert that marks nothing (My-Prompt-Manager-b5qn, review round 1). The alert
       // is the preview's, beside the button it describes; the drawer under the preview has none
@@ -1319,7 +1362,12 @@ test.describe('Site integration Settings on the tokens', () => {
         expect(field.description).toBe('');
         expect(field.properties.invalid ?? 'false').toBe('false');
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
       // takes the keyboard from a disabled button: two frames after Enter it was on the page, and stayed
       // there after the refusal. My-Prompt-Manager-xcyv: the refusal then showed in the drawer and in a
@@ -1404,7 +1452,11 @@ test.describe('Site integration Settings on the tokens', () => {
           await page.screenshot({ path: `${SCREENSHOT_DIR}/import-refused-${slug}-${surface}-${theme}.png` });
         });
       }
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-xcyv: a save that failed said so in a Notification and in the drawer, under the
       // preview; with Notifications off it said nothing at all. The reason shows in the preview whatever
       // the setting, the preview and the configuration kept for another try
@@ -1614,7 +1666,12 @@ test.describe('Site integration Settings on the tokens', () => {
         const { promptLibrarySettings } = await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings');
         expect(promptLibrarySettings?.customSites?.map((site) => [site.displayName, site.positioning?.description])).toEqual([['Tom & Jerry <3', 'Q&A <beta>']]);
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-sd84: an import that worked closed the drawer and the preview, and the keyboard
       // the preview had fell to the document: Preview Configuration, which opened the preview and would
       // take it back, went with the drawer. It goes to the switch of the site imported, as Add Site gives it
@@ -1676,7 +1733,11 @@ test.describe('Site integration Settings on the tokens', () => {
           await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
         });
       }
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // Review of My-Prompt-Manager-xjcn, round 1: the import's landing, as Add Site's above. Chrome's prompt
       // answered with a key the page never heard go down, still held as the switch of the site imported
       // takes the keyboard: its repeats and its keyup press nothing
@@ -1716,7 +1777,12 @@ test.describe('Site integration Settings on the tokens', () => {
           await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
         });
       }
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
+    for (const surface of ['popup', 'sidepanel'] as const) {
       // My-Prompt-Manager-wy8f: with the reason of a failed import shown, the preview's content is about
       // 196 px tall in the popup, and the Existing Configuration warning lies out of view at its bottom.
       // Tab reached only Close, Cancel and Replace & Import, and ArrowDown, PageDown and End left the
@@ -1810,7 +1876,9 @@ test.describe('Site integration Settings on the tokens', () => {
       await error.evaluate(box => { box.scrollIntoView({ block: 'center' }); });
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-drawer-${theme}.png` });
     });
+  }
 
+  for (const theme of ONE_THEME) {
     // My-Prompt-Manager-wy8f: the preview's panel clipped what overflowed it. In a side panel 320 px wide
     // and 300 px high, with a reason shown, the header and the footer are taller than the view, the content
     // shrunk to its padding: Cancel lay past the bottom of the view, and nothing scrolled to it. The panel
@@ -1988,7 +2056,7 @@ test.describe('Site integration Settings on the tokens', () => {
   // My-Prompt-Manager-uml4, review round 2: with Add Site's form gone, swapped for the import drawer, its refusal
   // is a Notification. The form's words, cut at 400 px to "A custom site for this ...", named no site there
   for (const [surface, width] of [['popup', 400], ['sidepanel', 400], ['sidepanel', 320]] as const) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`a site of the same hostname added while Chrome asks for Add Site, its form gone: one Notification says so and names the site, whole (${surface}, ${width} px, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export swaps the form for the import drawer');
         await holdPermissionRequests(page);

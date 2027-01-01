@@ -6,7 +6,7 @@
  *   (My-Prompt-Manager-ojz.19); neither the Library's loading state nor its empty state ever shows
  *   on the way; the Prompts stored in their Packs' Categories and the Welcome recorded finished.
  * - The exit Notification read whole (My-Prompt-Manager-ojz.19): in the popup 400 x 500 and the side
- *   panel 400 x 600, 360 x 600 and 320 x 500, light and dark, "Open your AI chat and type //" on a line
+ *   panel 400 x 600, 360 x 600 and 320 x 500, in light, "Open your AI chat and type //" on a line
  *   of its own under the message, neither cut, the pill in its room, over none of the controls, the
  *   side panel's close button included, above the search field, off the first card's Copy, which has
  *   the keyboard; centered in the popup, and in the side panel unless it must give way to the close
@@ -14,7 +14,7 @@
  *   for it under its title (My-Prompt-Manager-dmoc); "Your library is ready" (a Debug replay over Packs already in) as
  *   well. Screenshots in WELCOME_EXIT_SCREENSHOTS (test-results/welcome-exit when unset).
  * - The side panel's close button free all along the exit Notification (My-Prompt-Manager-h1dh): at
- *   320 x 600, 360 x 600 and 400 x 600, light and dark, every pixel of the button's box is hit tested on
+ *   320 x 600, 360 x 600 and 400 x 600, in light, every pixel of the button's box is hit tested on
  *   every frame the Notification is in the document, and none reaches the pill; each reaches the button
  *   whenever it does with no Notification. A Notification shown next keeps clear of it too,
  *   centered unless it must give way (My-Prompt-Manager-dclj, proven frame by frame in
@@ -26,7 +26,7 @@
  *   of the editor's Cancel or Save is under it in any frame, both are whole once the editor rests, and
  *   a click on Cancel where the pill used to lie closes the editor.
  * - The exit Notification stays 6 s (My-Prompt-Manager-syj): its 9 words take about 2.3 s to read and
- *   its `//` comes last. In the popup 400 x 500 and the side panel 320 x 600, light and dark, it is
+ *   its `//` comes last. In the popup 400 x 500 and the side panel 320 x 600, in light, it is
  *   first drawn within 1 s of the click on "Add 9 prompts", still drawn 5.5 s after it, without a break
  *   in between (visible, opaque, within the viewport, read on every frame), and removed by 7 s, by the
  *   page's own clock (the click's event time), never hovered nor focused on the way; in every frame it
@@ -53,6 +53,7 @@ import { PACKS } from '../../../src/welcome/packs';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { WHATS_NEW_KEY } from '../../../src/whatsNew/storage';
 import { createStorageController, type ExtensionStorage, expect, test, waitForBackgroundTarget, waitForFirstInstallRecords } from '../fixtures/extension';
+import { ONE_THEME } from '../utils/themes';
 
 const OUTPUT_DIR = 'test-results/welcome';
 
@@ -800,7 +801,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
   // cover what the user needs right after the exit: the first card's Copy, which has the keyboard,
   // the search field, the add button and the filters
   for (const { file, width, height } of EXIT_SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the exit Notification shows whole, "${IN_THE_CHAT}" on a line of its own, over nothing the user needs next (${file} ${String(width)} x ${String(height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await page.setViewportSize({ width, height });
@@ -851,7 +852,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
   // confirmation's time, was gone before it was read. It stays 6 s, and as long as it shows it must
   // stay off the first card, whose Copy has the keyboard so that one Enter copies
   for (const { file, width, height } of TIME_SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the exit Notification stays 6 s: on screen ${String(STILL_THERE_MS / 1000)} s after the click, gone by ${String(GONE_BY_MS / 1000)} s, never over the first card, whose Copy has the keyboard (${file} ${String(width)} x ${String(height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await page.setViewportSize({ width, height });
@@ -878,7 +879,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
   // top-left corner of the Library's close button. A pointer resting there held the Notification's
   // time, and a click there was lost. It keeps clear of the button now, every frame of its six seconds
   for (const { width, height } of CLOSE_SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the side panel's close button stays free all along the exit Notification: no pixel of it under the pill in any frame, and a one-line Notification next keeps clear of it too (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, context, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -1011,7 +1012,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
     // Cancel or Save under it, and once the editor rests both are whole. In the popup it stays, as every
     // other Notification does, in the room the editor makes under its bar, off Cancel, the heading and
     // Save (My-Prompt-Manager-apyz, tests/e2e/library/editor-notification.spec.ts)
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the editor opened while the exit Notification shows: the Notification leaves as it opens, and every pixel of its Cancel and Save is reachable (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await page.setViewportSize({ width, height });

@@ -14,7 +14,7 @@
  *   its Prompt back in it; no failure Notification; the probe of tests/e2e/utils/keyboardProbe.ts never
  *   finds the keyboard on the document from the press of Undo.
  *
- * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, light and dark. Screenshots in SHARED_CATEGORY_ID_SCREENSHOTS
+ * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, in light. Screenshots in SHARED_CATEGORY_ID_SCREENSHOTS
  * (test-results/shared-category-id when unset): <step>-<surface>-<theme>.png, the steps being categories
  * (both rows), deleted (Other's row with the keyboard, the Notification with Undo) and undone (Work's row
  * back with the keyboard).
@@ -37,6 +37,7 @@ import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.SHARED_CATEGORY_ID_SCREENSHOTS ?? 'test-results/shared-category-id';
 
@@ -75,7 +76,7 @@ const shoot = async (page: Page, height: number, name: string): Promise<void> =>
 
 test.describe('Two Categories stored with one id (My-Prompt-Manager-szi4)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): both listed; Work deleted, Other stays, as stored, with the keyboard; Enter on Undo puts Work back, with the keyboard`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -148,7 +149,7 @@ test.describe('The upgrade pass while the Categories are on screen, storage full
   const IN_BAR = createPromptSeed({ id: 'in-bar', title: 'Summarize', category: 'Bar' });
 
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): deleting the Foo the pass merged away is refused, Bar and its Prompt as they were; deleting Bar deletes Bar`, async ({ page, storage, extensionId, context, extensionErrors }) => {
         extensionErrors.allow('Failed to delete category', 'the upgrade pass merged that Category away, so its deletion is refused');
         await seedLibrary(storage, { categories: LIBRARY, prompts: [IN_BAR], settings: { ...DEFAULT_SETTINGS, theme } });

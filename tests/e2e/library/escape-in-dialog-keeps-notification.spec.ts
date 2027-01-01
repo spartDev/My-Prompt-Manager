@@ -43,7 +43,7 @@
  * which closes a real popup. Here popup.html is a page in a tab, which no Escape closes: the test reads whether
  * each Escape was prevented (`defaultPrevented`).
  *
- * Popup 400 x 500 and side panel 320 x 600, light and dark. The Notification lasts 6 s: the page's clock is
+ * Popup 400 x 500 and side panel 320 x 600, in light. The Notification lasts 6 s: the page's clock is
  * installed before it opens, and its timers stopped from the deletion on (stopPageTimers), let run only for the
  * exit of a sheet or of the editor. Screenshots in ESCAPE_LAYERS_SCREENSHOTS (test-results/escape-layers when
  * unset): escape-sheet-<surface>-<width>-<theme>.png (Research's row with the keyboard, the sheet gone, the
@@ -68,6 +68,7 @@ import { giveAccessToSites } from '../fixtures/site-access';
 import { animationsDone } from '../utils/animations';
 import { stopPageTimers } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.ESCAPE_LAYERS_SCREENSHOTS ?? 'test-results/escape-layers';
 
@@ -286,7 +287,7 @@ const shoot = async (page: Page, name: string): Promise<void> => {
 
 test.describe('Escape in a dialog under the Notification of a deleted Category: one Escape, one layer (My-Prompt-Manager-lvsq)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
 
       test(`in Research's Category sheet (${where}): Escape closes the sheet alone, Research's row has the keyboard, and "Category deleted" stays with its Undo; a second Escape closes it and moves nothing`, async ({ page, storage, extensionId }) => {
@@ -446,7 +447,7 @@ test.describe('Escape in a dialog under the Notification of a deleted Category: 
 
 test.describe('An Escape held where the editor or the search field keeps it, under the Notification of a deleted Category: its repeats reach nothing until it is let go (My-Prompt-Manager-yvip)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
 
       test(`AC1: held in the title of a new Prompt, a title typed (${where}): "Discard changes?" shows once and stays, Keep editing with the keyboard, until the key is let go; the next Escape closes it alone, and "Category deleted" stays`, async ({ page, storage, extensionId }) => {
@@ -577,7 +578,7 @@ const keyboardOnTheDocument = (page: Page): Promise<boolean> => page.evaluate(()
 
 test.describe('One Escape in the empty search field or in a ⋯ menu under the Notification of a deleted Category (My-Prompt-Manager-rwsc)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
 
       test(`in the empty search field (${where}): the field lets go of the keyboard and "Category deleted" stays with its Undo, pressed or held; the next Escape closes it`, async ({ page, storage, extensionId }) => {

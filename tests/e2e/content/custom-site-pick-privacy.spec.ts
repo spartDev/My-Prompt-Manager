@@ -46,6 +46,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { fillAddress } from '../utils/customSiteAddress';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 test.use({ extensionPath: CUSTOM_SITE_EXTENSION_PATH });
 
@@ -259,7 +260,7 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
 
   // My-Prompt-Manager-j6ge: Export asked for a CSS selector, which such a site has. 1.3.0 to 1.4.2 stored a selector
   // alone. The reason is the alert's text: at this width the Notification shows only its start, as for any failure
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`a site with only a selector that names a value of the page: Export says why it gives no code, ${theme}`, async ({ context, storage, extensionId }, testInfo) => {
       const site: CustomSite = {
         hostname: CUSTOM_SITE_HOSTNAME,

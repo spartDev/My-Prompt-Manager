@@ -5,6 +5,9 @@
  * Proves the flow by mouse and by keyboard alone, that a key pressed in the selector never reaches
  * the Platform, that the selector's styles are shut in its shadow root, and that it survives a
  * strict Content Security Policy. Captures light and dark screenshots (test-results/prompt-selector/).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 
 import type { BrowserContext, Page } from '@playwright/test';
@@ -13,6 +16,7 @@ import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { enterKeys, expectSelectorOpen, listedTitles, openPlatform, openPromptSelector, PLATFORM_FIELD, PLATFORM_FIXTURES, type PlatformFixture, promptRow, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/prompt-selector';
 const HOUR = 3_600_000;
@@ -295,7 +299,7 @@ test.describe('Prompt selector: a list that changes while it is scrolled (My-Pro
   const titles = eight.map((prompt) => prompt.title);
   const tasks = titles.filter((title) => title.startsWith('Task'));
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`its first row is at the top of the list, and its rows still rise (${theme})`, async ({ context, storage }) => {
       const page = await openOn(context, storage, eight, theme);
 

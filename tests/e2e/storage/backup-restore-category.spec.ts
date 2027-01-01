@@ -10,11 +10,12 @@
 
 import { expect, test } from '../fixtures/extension';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/backup-restore-category';
 
 test.describe('Backup restore and the Categories its Prompts name', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`a Backup with no categories section creates the Category its Prompt names (${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, {
         prompts: [createPromptSeed({ id: 'kept', title: 'Weekly report', category: 'Work' })],

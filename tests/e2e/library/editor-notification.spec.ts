@@ -9,7 +9,7 @@
  * the heading and Cancel. The editor now makes room for the Notification under its bar, as the
  * Welcome does under its header, and its form gives way below.
  *
- * In the popup (400 x 500) and a side panel 320 and 360px wide (x 600), light and dark: the editor on a
+ * In the popup (400 x 500) and a side panel 320 and 360px wide (x 600), in light: the editor on a
  * new Prompt, a Category created from its row with a name of 28 characters, its Notification at rest
  * (the entrance ended) and held under the pointer, which holds its time. While it shows:
  * - elementFromPoint at Cancel's centre is Cancel, and at Save's centre Save;
@@ -38,6 +38,7 @@ import { PromptFormPage } from '../pages/PromptFormPage';
 import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.EDITOR_NOTIFICATION_SCREENSHOTS ?? 'test-results/editor-notification';
 
@@ -194,7 +195,7 @@ const keepEvidence = async (page: Page, name: string, drawn: Drawn): Promise<voi
 
 test.describe('The Notification over the Prompt editor: none of its controls under it (My-Prompt-Manager-apyz)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`"Category created" leaves Cancel, the heading and Save free, and Cancel takes a press of the pointer while it shows (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         await page.setViewportSize({ width: surface.width, height: surface.height });

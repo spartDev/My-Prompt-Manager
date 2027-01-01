@@ -14,6 +14,7 @@ import type { Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/import-report';
 
@@ -31,7 +32,7 @@ const importBackup = async (page: Page, backup: unknown) => {
 };
 
 test.describe('Settings import report', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`lists every skipped Prompt with its reason in full (${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { settings: { theme } });
       await openSettings(page, extensionId, theme);

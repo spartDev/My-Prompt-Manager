@@ -32,6 +32,9 @@
  * Each host runs on the stand-in of its Platform's composer (fixtures/platform-pages.ts): Copilot's
  * textarea, and the Lexical editor read at copilot.cloud.microsoft with Copilot's own slash menu.
  * Screenshots, light and dark, in test-results/hosts-to-grant/.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import type { BrowserContext, Dialog, Page } from '@playwright/test';
 
@@ -42,6 +45,7 @@ import { insertionPill } from '../fixtures/insertion-flow';
 import { type EditorFixture, openPlatform, PLATFORM_FIELD, type PlatformFixture, promptRow, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { isGranted, launchWithOptionalGrant, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/hosts-to-grant';
 
@@ -182,7 +186,7 @@ test.describe('Withheld while its page is open', () => {
   test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
 
   for (const host of HOSTS) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${host.hostname} (${theme}): the Prompts button goes, and comes back when the host is granted again`, async ({
         context,
         storage,
@@ -309,7 +313,7 @@ test.describe('Granted, from Settings in the side panel', () => {
   };
 
   for (const host of HOSTS) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${host.hostname} (${theme}): open since before the Microsoft Copilot switch was turned on, the page gets the Prompts button and // with no reload; off then on again, one button`, async ({ context, page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: [REVIEW], settings: { theme } });
         await storage.seed({ promptLibrarySettings: { platformChoices: { 'copilot.microsoft.com': false }, customSites: [] } });
@@ -410,7 +414,7 @@ test.describe('Granted, from Settings in the side panel', () => {
 
 test.describe('Revoked with the call Settings makes', () => {
   for (const host of HOSTS) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${host.hostname} (${theme}): the open Prompt selector and the Prompts button go, and // opens nothing`, async () => {
         test.setTimeout(180_000);
         const install = await launchWithOptionalGrant();

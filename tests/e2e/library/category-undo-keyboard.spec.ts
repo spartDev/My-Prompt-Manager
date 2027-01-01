@@ -61,6 +61,9 @@
  * title with it, the editor open); for Undo while the editor saves, undo-while-saving-<theme>.png (Save,
  * "Saving…", with the keyboard) and undo-while-saving-failed-<theme>.png (the failure shown, Save with
  * the keyboard).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -72,6 +75,7 @@ import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.UNDO_KEYBOARD_SCREENSHOTS ?? 'test-results/undo-keyboard';
 
@@ -252,7 +256,9 @@ test.describe('Undo of a deleted Category: the keyboard (My-Prompt-Manager-zqfe)
       await expectNeverOnTheDocument(page, `Work's row, after the list of Categories (${theme})`);
       await shoot(page, `undo-row-back-${theme}.png`);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`in the Library (${theme}): Enter on Undo, its active Library filter's pill, All, takes the keyboard, :focus-visible, and keeps it as Work's pill comes back; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme);
@@ -420,7 +426,7 @@ const toTheLibraryFromTheKeyboard = async (page: Page): Promise<void> => {
 // My-Prompt-Manager-3k82: Escape on Undo closes the Notification and brings nothing back; the keyboard Undo
 // had lands where a pressed Undo's does, in the commit that removes Undo, and waits for no row
 test.describe('Escape on Undo of a deleted Category: the keyboard (My-Prompt-Manager-3k82)', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`in Categories (${theme}): the list of Categories takes the keyboard, its ring drawn, and Work stays deleted; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme);
@@ -550,7 +556,7 @@ const tabToUndoNotingTheControlBefore = async (page: Page): Promise<Locator> => 
 // editor's controls wait aria-disabled while it saves, never disabled, so the one that had the keyboard
 // before Undo takes it back, whether the save then works or fails
 test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Manager-b9y9)', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const outcome of ['works', 'fails'] as const) {
       test(`the save ${outcome} (${theme}): the editor's control that had the keyboard before Undo takes it back as Undo leaves and keeps it while the save runs; never on the document`, async ({ page, storage, extensionId, extensionErrors }) => {
         if (outcome === 'fails') {
@@ -642,7 +648,7 @@ test.describe('Undo that merges the deleted Category into the Category holding i
   ];
 
   for (const surface of [POPUP, SIDE_PANEL_320]) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const at = `${surface.name}-${String(surface.width)}-${theme}`;
 
       test(`in Categories (${surface.name} ${String(surface.width)}px, ${theme}): Enter on Undo, the list of Categories waits with the keyboard while the Prompts go back, then drafts' row, the Category they went into, takes it; the landing ends there, so the next Undo's keyboard waits on the list again; never on the document`, async ({ page, storage, extensionId }) => {
@@ -756,7 +762,7 @@ test.describe('Undo that merges the deleted Category into the Default Category: 
   const MAIL = createPromptSeed({ id: 'mail', title: 'Mail', category: 'Work' });
 
   for (const surface of [POPUP, SIDE_PANEL_320]) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       const at = `${surface.name}-${String(surface.width)}-${theme}`;
       const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
 

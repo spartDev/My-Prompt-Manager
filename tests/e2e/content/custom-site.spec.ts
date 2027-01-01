@@ -48,6 +48,9 @@
  * Also takes, light and dark, the custom-site screenshots el4.7 never took (test-results/custom-site/):
  * the selector with a keyboard-selected Prompt, the Variable form, the icon at rest, on hover and
  * with its focus ring.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 
 import type { BrowserContext, CDPSession, Locator, Page } from '@playwright/test';
@@ -61,6 +64,7 @@ import { choosePrompt, ENTER_COUNTER, enterKeys, promptRow, promptSelector } fro
 import { fillAddress } from '../utils/customSiteAddress';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 test.use({ extensionPath: CUSTOM_SITE_EXTENSION_PATH });
 
@@ -635,7 +639,7 @@ test.describe('Content script on a custom site whose input field is contentedita
     await expectInsertionFlow(target, { field: notes, prompt: summarize, usageCount: usesOf(storage, summarize.id) });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`PROOF: a Prompt chosen from the Prompts button arrives Verbatim, as text, and counts one use (${theme})`, async ({
       context,
       storage,
@@ -939,7 +943,7 @@ test.describe('Content script on a custom site whose picked element is a Send bu
   };
   const openings = (page: Page) => page.evaluate(() => (window as unknown as { __openings: number }).__openings);
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`PROOF: a Prompt chosen from the Prompts button is refused, the failure is said, and no use is counted (${theme})`, async ({
       context,
       storage,
@@ -980,7 +984,7 @@ test.describe('Content script on a custom site whose picked element is a Send bu
 
   // My-Prompt-Manager-zhye: the selector gave the keyboard back to the field it opened over, even
   // one that takes no Prompt. On a Send button, the next Enter or Space sent the page's form
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     /** Tab to the Prompts button, after the Send button, and Enter on it opens the selector. */
     const openByKeyboard = async (context: BrowserContext, storage: ExtensionStorage) => {
       await seedLibrary(storage, { prompts: [summarize], settings: { theme } });

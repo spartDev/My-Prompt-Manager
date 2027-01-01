@@ -35,6 +35,7 @@ import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 interface Surface {
   name: string;
@@ -217,7 +218,7 @@ const restOf = (titles: readonly string[]): string[] => titles.map((title) => `$
 test.describe('A pin under All while the cards rise: a card that has risen never rises again, none jumps to full opacity (My-Prompt-Manager-fbl4)', () => {
   for (const surface of SURFACES) {
     for (const press of PRESSES) {
-      for (const theme of ['light', 'dark'] as const) {
+      for (const theme of ONE_THEME) {
         const outcome = press.replays.length === 0 ? 'no card rises again' : `known: ${press.replays.join(', ')} rise again`;
         test(`${press.name} (${surface.name}, ${theme}): ${outcome}, no card that had risen leaves full opacity, none jumps`, async ({ page, storage, extensionId }) => {
           await seedLibrary(storage, { categories: CATEGORIES, prompts: sixPrompts(press.pinned), settings: { ...DEFAULT_SETTINGS, theme } });

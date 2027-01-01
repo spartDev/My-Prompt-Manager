@@ -7,6 +7,9 @@
  * screen as soon as there is something to show, without a reload. An Enter held on a starter Category or
  * on "Import a backup" presses nothing where the keyboard lands (My-Prompt-Manager-2vqm). Also captures light/dark
  * screenshots as visual proof (test-results/empty-states/).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 
 import type { Locator, Page } from '@playwright/test';
@@ -14,6 +17,7 @@ import type { Locator, Page } from '@playwright/test';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/empty-states';
 
@@ -103,7 +107,9 @@ test.describe('Empty states', () => {
       await page.keyboard.press('Tab');
       await expect(importBackup).toBeFocused();
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`writing the first Prompt brings the Library back, and deleting it brings the empty state back (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
 
@@ -140,6 +146,10 @@ test.describe('Empty states', () => {
       await expect(importButton).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-in-settings-${theme}.png` });
     });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
 
     test(`Categories with only the Default Category offer to create one, in the sheet or in one tap (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
@@ -180,7 +190,9 @@ test.describe('Empty states', () => {
       await expect(page.getByRole('button', { name: 'Add category', exact: true })).toBeFocused();
       await expect.poll(async () => (await storage.getCategories()).find(category => category.name === 'Writing')?.color).toBe('#9333EA');
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`deleting the last Category of the user brings the empty state back (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme, { categories: [{ id: 'work', name: 'Work', color: '#2563EB' }] });
       await page.getByTestId('tab-categories').click();
@@ -195,6 +207,10 @@ test.describe('Empty states', () => {
       // The keyboard goes to what took the place of the list
       await expect(empty.getByRole('button', { name: 'Create a category' })).toBeFocused();
     });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    const colors = EXPECTED[theme];
 
     test(`Analytics with Prompts never inserted keeps its shape as ghosts and sends to the Library (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme, { prompts: [createPromptSeed({ id: 'idle', title: 'Never inserted' })] });
@@ -230,7 +246,9 @@ test.describe('Empty states', () => {
       await expect(page.getByTestId('tab-library')).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByTestId('prompt-card')).toHaveCount(1);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`Analytics of an empty Library offers to write the first Prompt (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
       await page.getByTestId('tab-analytics').click();
