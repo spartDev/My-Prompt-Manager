@@ -65,6 +65,8 @@ test-results.json
 playwright-report/
 blob-report/
 all-blob-reports/
+# Snapshots and profile of npx playwright cli (.playwright/cli.config.json)
+.playwright-cli/
 
 # Git worktrees (.claude/worktrees is where Claude Code creates them)
 .worktrees/

@@ -9,6 +9,7 @@ import type { Category, Prompt, Settings } from '../../../src/types';
 import { parseWelcomeRecord, WELCOME_KEY } from '../../../src/welcome/storage';
 import { parseWhatsNewRecord, WHATS_NEW_KEY } from '../../../src/whatsNew/storage';
 import { createExtensionErrorGuard, type ExtensionErrors } from './extension-errors';
+import { isHeaded } from './headed';
 
 /** The extension Chromium loads: the build in dist/, unless a spec sets another with test.use({ extensionPath }) */
 export const DEFAULT_EXTENSION_PATH = path.resolve(process.cwd(), 'dist');
@@ -294,7 +295,7 @@ let runningTestGuard: ExtensionErrors | undefined;
  */
 export const launchExtensionContext = async (userDataDir: string, extensionPath: string): Promise<BrowserContext> => {
   const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: process.env.CI ? true : false,
+    headless: !isHeaded(),
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,

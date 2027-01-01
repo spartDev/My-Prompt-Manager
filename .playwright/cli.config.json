@@ -1,0 +1,12 @@
+{
+  "browser": {
+    "browserName": "chromium",
+    "isolated": false,
+    "userDataDir": ".playwright-cli/profile",
+    "launchOptions": {
+      "channel": "chromium",
+      "headless": true,
+      "args": ["--disable-extensions-except=dist", "--load-extension=dist", "--no-first-run", "--no-default-browser-check"]
+    }
+  }
+}

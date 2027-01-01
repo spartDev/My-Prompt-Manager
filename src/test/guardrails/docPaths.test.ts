@@ -454,7 +454,7 @@ const DOCS = docsToCheck(ROUTED_DOCS);
  * (dist/, test-results/, node_modules/) holds what a build or a run writes, which a fresh checkout
  * does not have, so its paths are not checked.
  */
-const ROOT_FOLDERS = ['.agents', '.beads', '.claude', '.github', '.husky', '.kiro', '.serena', 'biome-plugins', 'docs', 'public', 'scripts', 'src', 'store-assets', 'tests'];
+const ROOT_FOLDERS = ['.agents', '.beads', '.claude', '.github', '.husky', '.kiro', '.playwright', '.serena', 'biome-plugins', 'docs', 'public', 'scripts', 'src', 'store-assets', 'tests'];
 
 /**
  * The files at the repository root, which a doc cites by their name alone (My-Prompt-Manager-lhnj):

@@ -1,6 +1,11 @@
 import { defineConfig } from '@playwright/test';
 
+import { isHeaded, passHeadedToWorkers } from './tests/e2e/fixtures/headed';
+
 const isCI = !!process.env.CI;
+
+// The fixtures launch Chromium themselves, in the worker processes, which do not see the command line
+passHeadedToWorkers(process.argv);
 
 export default defineConfig({
   testDir: 'tests/e2e',
@@ -16,9 +21,10 @@ export default defineConfig({
   reporter: isCI ? [['list'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results.json' }]] : [['list']],
   globalSetup: './tests/e2e/global-setup.ts',
   use: {
-    headless: isCI ? true : false,
+    headless: !isHeaded(),
     screenshot: 'only-on-failure',
-    trace: 'on-first-retry',
+    // Locally nothing retries a test, so its first failure keeps its trace (npx playwright trace open)
+    trace: isCI ? 'on-first-retry' : 'retain-on-failure',
     video: 'retain-on-failure',
     navigationTimeout: isCI ? 30_000 : 30_000,
     actionTimeout: isCI ? 15_000 : 15_000,

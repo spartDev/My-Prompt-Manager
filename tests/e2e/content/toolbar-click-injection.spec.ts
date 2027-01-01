@@ -41,6 +41,7 @@ import { CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
 import { copyDistWithManifest } from '../fixtures/dist-copy';
 import { DEFAULT_EXTENSION_PATH, expect, test } from '../fixtures/extension';
 import { serviceWorkerAt, updateExtensionInPlace } from '../fixtures/extension-update';
+import { isHeaded } from '../fixtures/headed';
 import { PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 
 type MarkedWindow = typeof globalThis & { openBeforeInstall?: boolean };
@@ -111,7 +112,7 @@ test('after the update that drops activeTab, a toolbar click adds the Prompts bu
   }));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
-    headless: Boolean(process.env.CI),
+    headless: !isHeaded(),
     // Playwright turns extensions off by default: this browser starts with none, and gets one below
     ignoreDefaultArgs: ['--disable-extensions'],
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
@@ -197,7 +198,7 @@ test('without activeTab, a toolbar click on a Custom site granted https alone ad
   const { version } = JSON.parse(await fs.readFile(path.join(extensionPath, 'manifest.json'), 'utf8')) as { version: string };
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
-    headless: Boolean(process.env.CI),
+    headless: !isHeaded(),
     ignoreDefaultArgs: ['--disable-extensions'],
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
     timeout: process.env.CI ? 120_000 : 30_000

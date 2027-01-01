@@ -23,6 +23,7 @@ import path from 'node:path';
 import { type BrowserContext, chromium } from '@playwright/test';
 
 import { createStorageController, DEFAULT_EXTENSION_PATH, expect, test, waitForBackgroundTarget, waitForFirstInstallRecords } from '../fixtures/extension';
+import { isHeaded } from '../fixtures/headed';
 import { expectSelectorOpen, listedTitles, PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -35,7 +36,7 @@ const launchWithoutExtension = async (): Promise<{ context: BrowserContext; disp
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-install-after-tab-'));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
-    headless: Boolean(process.env.CI),
+    headless: !isHeaded(),
     // Playwright turns extensions off by default: this browser starts with none, and gets one from installExtension
     ignoreDefaultArgs: ['--disable-extensions'],
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
