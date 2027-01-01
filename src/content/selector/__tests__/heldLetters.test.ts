@@ -293,8 +293,12 @@ describe('where the letters are typed', () => {
     editor.innerHTML = '<p>Hi </p><input type="password">';
     const inEditor = new HeldLetters(editor, null);
     field.blur();
-    expect([editor, editor.querySelector('p') as HTMLElement, editor.querySelector('input') as HTMLElement].map((target) => typedIn(inEditor, target)))
-      .toEqual(['here', 'here', 'elsewhere']);
+    // An editor the page locks for now is the same field, and its password is still another
+    for (const editable of ['true', 'false']) {
+      editor.contentEditable = editable;
+      expect([editor, editor.querySelector('p') as HTMLElement, editor.querySelector('input') as HTMLElement].map((target) => typedIn(inEditor, target)))
+        .toEqual(['here', 'here', 'elsewhere']);
+    }
   });
 });
 

@@ -455,6 +455,7 @@ describe('PromptSelectorController', () => {
         });
         const places = [
           ['a password in the editor', editor, inner, () => { inner.focus(); }],
+          ['a password in the editor, which the page locks', editor, inner, () => { editor.contentEditable = 'false'; inner.focus(); }],
           ['the field, a password now', text, text, () => { text.type = 'password'; }],
         ] as const;
 

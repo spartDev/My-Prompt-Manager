@@ -49,6 +49,29 @@ const PLACES: Record<string, { field: string; move: () => void; typed: string; d
     typed: 'pass1word',
     draft: 'Hi ',
   },
+  // The editor of the // is no editor by then, and the field inside it is still another one
+  'a password inside the editor, which the page locks': {
+    field: editorWith('<input type="password">'),
+    move: () => {
+      const password = document.querySelector('input') as HTMLInputElement;
+      (document.querySelector('#field') as HTMLElement).contentEditable = 'false';
+      password.focus();
+      (window as unknown as PlaceWindow).__read = () => password.value;
+    },
+    typed: 'pass1word',
+    draft: 'Hi ',
+  },
+  'a text field inside what is no editor any more': {
+    field: editorWith('<input>'),
+    move: () => {
+      const text = document.querySelector('input') as HTMLInputElement;
+      text.focus();
+      document.querySelector('#field')?.removeAttribute('contenteditable');
+      (window as unknown as PlaceWindow).__read = () => text.value;
+    },
+    typed: 'pass1word',
+    draft: 'Hi ',
+  },
   'a password in a closed shadow root inside the editor': {
     field: editorWith('<div id="host"></div>'),
     move: () => {
@@ -133,7 +156,7 @@ test.describe('What the user types once the page has changed where it goes is th
         await page.evaluate(() => {
           (document.activeElement as HTMLElement).blur();
           const back = document.querySelector('#field') as HTMLElement;
-          if (back instanceof HTMLInputElement) { back.type = 'text'; }
+          if (back instanceof HTMLInputElement) { back.type = 'text'; } else if (!('value' in back)) { back.contentEditable = 'true'; }
           back.focus();
         });
         expect(await fieldText(page)).toBe(draft === typed ? draft : `${draft}${letters}`);

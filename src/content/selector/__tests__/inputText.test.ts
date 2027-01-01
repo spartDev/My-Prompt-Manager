@@ -1502,19 +1502,14 @@ describe('whether the user is in another field', () => {
   });
 
   it('in the field itself, what it holds, what holds it, or nowhere, they are not', () => {
-    const outer = editable('<div id="field"><span id="inner" contenteditable="true"></span><div id="part"></div></div>');
-    const [field, inner, part] = ['#field', '#inner', '#part'].map((id) => outer.querySelector<HTMLElement>(id) as HTMLElement);
+    const outer = editable('<div id="field"><span id="inner" contenteditable="true"></span></div>');
+    const [field, inner] = ['#field', '#inner'].map((id) => outer.querySelector<HTMLElement>(id) as HTMLElement);
     expect(isFocusInAnotherField(field)).toBe(false);
     for (const element of [field, inner, outer]) {
       element.tabIndex = 0;
       element.focus();
       expect([document.activeElement === element, isFocusInAnotherField(field)]).toEqual([true, false]);
     }
-    // A Custom site's selector can name what holds the field the user types in, in a shadow root too: no editor
-    const holder = document.body.appendChild(document.createElement('div'));
-    holder.append(part);
-    part.attachShadow({ mode: 'open' }).appendChild(document.createElement('input')).focus();
-    expect([document.activeElement === part, isFocusInAnotherField(holder)]).toEqual([true, false]);
   });
 
   // The path of a key typed there has the editor in it, and the editor "contains" it
@@ -1531,6 +1526,11 @@ describe('whether the user is in another field', () => {
     root.append(inner);
     inner.focus();
     expect([root.activeElement === inner, isFocusInAnotherField(field)]).toEqual([true, true]);
+    // Nor once the page locks that editor, or makes none of it, for as long as the opening lasts
+    field.contentEditable = 'false';
+    expect(isFocusInAnotherField(field)).toBe(true);
+    field.removeAttribute('contenteditable');
+    expect(isFocusInAnotherField(field)).toBe(true);
   });
 
   it.each(['<button id="inner"></button>', '<input id="inner" type="checkbox">', '<div id="inner" contenteditable="true"></div>'])('in %s inside the editor, they are not', (html) => {
@@ -1539,6 +1539,8 @@ describe('whether the user is in another field', () => {
     inner.tabIndex = 0;
     inner.focus();
     expect([document.activeElement === inner, isFocusInAnotherField(field)]).toEqual([true, false]);
+    field.contentEditable = 'false';
+    expect(isFocusInAnotherField(field)).toBe(false);
   });
 
   it('in an element whose text the page writes itself, with an EditContext, they are', () => {

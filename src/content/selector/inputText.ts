@@ -692,8 +692,8 @@ export function isAnotherKind(field: HTMLElement): boolean {
 /**
  * Whether `element` is a field of the page other than the input field `field`, or in one: what the user types
  * there is no search. So is `field` itself once the page made another kind of control of it, and so is a control
- * or a frame inside an editor. What is editable in the editor is the editor's. The search field of the Prompt
- * selector is not the page's.
+ * or a frame inside an editor, whether the page has locked that editor since or not. What is editable in the
+ * editor is the editor's. The search field of the Prompt selector is not the page's.
  *
  * The one rule for a `//`: asked at each key, before the `//` is removed, before the selector shows, and before
  * it takes or gives back the focus.
@@ -707,8 +707,7 @@ function isAnotherField(element: Element, field: HTMLElement): boolean {
   if (holds(element, field) || (selector && holds(selector, element))) {
     return false;
   }
-  // Or hold the field the user types in: it takes no text itself then
-  return holds(field, element) ? takesPromptByKind(field) && isTypedIn(element) : isTypedIn(element) || takesPromptByKind(element);
+  return isTypedIn(element) || (!holds(field, element) && takesPromptByKind(element));
 }
 
 /**
