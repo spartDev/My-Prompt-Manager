@@ -83,6 +83,12 @@ At most five agents at once, and at most three or four of them running e2e: on 2
 
 After the triage, read the Throughline dashboard, then choose the next tickets in this order: priority; at equal priority, a ticket the dashboard flags; then what unblocks the most; then what can run side by side without touching the same files. While the dashboard raises `unusualWip`, finish before you start: a ticket you can move (a review round, a fix, a merge) goes before a new one.
 
+**One feature always in progress.** Whatever that order says, one of the agents is on a feature: the next ready slice of an epic the owner said yes to (`shape-feature` skill), something the user can do that they could not. Fixes, tests and tooling share the other places.
+
+- Only three things take its place: a P0 or P1 bug, a red `main`, and `unusualWip`. The feature is the first new ticket to start once they clear.
+- A slice that waits on the owner leaves the place to another ready slice, or to other work when there is none.
+- No slice is ready: do not invent one. Say so in the report's "Feature" line and ask the owner which outcome to shape next, with three at most (`shape-feature`, step 1).
+
 A ticket that needs the owner first gets its gate ("Waiting on the owner"). Each chosen ticket, in one call: `bd label add <id> agent:<domain> && bd update <id> --claim && bd update <id> --append-notes "Alan: assigned to dev-<domain>, round 0. Why now: <one line>."`
 
 ### 2. Spawn the developers
@@ -108,11 +114,14 @@ When a developer reports done, spawn a fresh `reviewer` per round with the ticke
 - **Changes requested**: append the blocking findings to the notes first (`Alan: round <n> blocking: <finding and file>`), then `SendMessage` them to the developer, wait for the fix, and review again with a new reviewer.
 - **Round 3 still Changes requested**: do not ship. Append the open findings and bring the ticket to the owner ("Waiting on the owner"), who chooses: ship as is, drop it, or fix the findings they name.
 
-**Non-blocking** findings come from the reviewer, a bot, or a developer who noticed something outside the ticket. The goal is a backlog at zero:
+**Non-blocking** findings come from the reviewer, a bot, or a developer who noticed something outside the ticket. The goal is a product that moves, not a backlog at zero. Take the first line that fits:
 
-- a finding that is a bug a user can realistically hit, that touches stored data, security or privacy, or the release, or that can turn CI red becomes a follow-up ticket, which does not hold this one: `bd create … --acceptance=…`, `discovered-from` the ticket, labelled;
-- any other, when small and in the same files, is fixed in the same pull request before it ships, in round n+1, after an Approve too, while one of the three rounds is left;
+- it touches stored data, security or privacy, or the release, it can turn CI red, or a user meets it in ordinary use: a follow-up ticket of its own, which does not hold this one: `bd create … --acceptance=…`, `discovered-from` the ticket, labelled;
+- it is small and in the same files: fixed in the same pull request before it ships, in round n+1, after an Approve too, while one of the three rounds is left;
+- it is a real bug that takes a rare condition (a timing of a few milliseconds, a damaged Library, an unusual setting): a line in its domain's batch, below, never a ticket of its own;
 - the rest is noted on the shipped ticket, and does not hold it either: `bd update <id> --append-notes "Alan: non-blocking, not filed: <the finding>"`.
+
+**The rare-case batch** is one open ticket per domain, labelled `rare-cases` and `agent:<domain>`, at P4. Look for it first (`bd list --status open --label rare-cases,agent:<domain>`), and create it only when there is none: `bd create --type=bug --priority=4 --title="Rare cases: <domain>" --labels rare-cases,agent:<domain> --acceptance="Each finding in the notes is fixed with a test that was red before, moved to a ticket of its own named in the notes, or declined by the owner"`. Add a finding with `bd update <batch> --append-notes "Alan: from <id>: <the condition> → <the wrong result> (<file>)"`. Count its findings at each addition and at each triage: `bd show <batch> --json | jq -r '.[0].notes' | grep -c '^Alan: from '`, less the ones moved. At five, set it to P2 (`bd update <batch> --priority 2`), so it ranks with the ordinary tickets; below five, take it only when no other ticket of its domain is ready. It ships as one pull request; a finding that comes after it is claimed opens the next batch. `stagnantReady` does not move a batch up. A finding a user reports gets a ticket of its own, and the batch a note: `Alan: moved to <id>: <the finding>`.
 
 ### 4. Ship
 
@@ -157,6 +166,7 @@ In French, short, in this shape, when a batch ends, when you are blocked, and wh
 ```
 ## Avancement (<date>)
 **Livré** : <ticket> — <one line in the user's terms> — PR #<n> mergée
+**Feature** : <epic> — <the slice in progress and its step, or what took its place, or « aucune prête » and the outcomes to choose from>
 **En cours** : <ticket> — <agent> — <step: dev / review 2/3 / CI>
 **Bloqué, il me faut toi** : <ticket in awaiting_human, or behind a gate> — <the decision, test or action, and the options> — <how long it has waited, see "Waiting on the owner">
 **Suivis créés** : <ticket> — <one line>
