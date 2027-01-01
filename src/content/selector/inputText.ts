@@ -674,19 +674,41 @@ function holds(outer: Element, inner: Element): boolean {
 const UNTYPED_INPUTS: ReadonlySet<string> = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
 
 /**
- * Whether `element` is a field of the page other than `field`, or in one: any that takes what the user types,
- * whether it takes a Prompt or not (a password, a number, a <select>). So is a frame, whose fields are not
- * looked into and whose keys are not heard. The search field of the Prompt selector is not the page's.
+ * Whether what the user types goes to `element` alone, even inside an editor: a control, whether it takes a
+ * Prompt or not (a password, a number, a <select>); a frame, whose fields are not looked into and whose keys
+ * are not heard; an element whose text the page writes itself (EditContext: a canvas, for one).
  */
-function isAnotherField(element: Element, field: HTMLElement): boolean {
-  const selector = document.getElementById(SELECTOR_HOST_ID);
-  // The field a Custom site's selector names can hold the editor, or be a part of it
-  if (holds(field, element) || holds(element, field) || (selector && holds(selector, element))) {
-    return false;
-  }
+function isTypedIn(element: Element): boolean {
   return element instanceof HTMLInputElement
     ? !UNTYPED_INPUTS.has(element.type)
-    : takesPromptByKind(element) || element.matches('select, iframe, object, embed');
+    : element.matches('textarea, select, iframe, object, embed') || ('editContext' in element && element.editContext !== null);
+}
+
+/** Whether the page made of the input field a control that takes no Prompt, a password for one. Not one it locks for now. */
+export function isAnotherKind(field: HTMLElement): boolean {
+  return isTextControl(field) && !takesPromptByKind(field);
+}
+
+/**
+ * Whether `element` is a field of the page other than the input field `field`, or in one: what the user types
+ * there is no search. So is `field` itself once the page made another kind of control of it, and so is a control
+ * or a frame inside an editor. What is editable in the editor is the editor's. The search field of the Prompt
+ * selector is not the page's.
+ *
+ * The one rule for a `//`: asked at each key, before the `//` is removed, before the selector shows, and before
+ * it takes or gives back the focus.
+ */
+function isAnotherField(element: Element, field: HTMLElement): boolean {
+  if (element === field) {
+    return isAnotherKind(field);
+  }
+  const selector = document.getElementById(SELECTOR_HOST_ID);
+  // The field a Custom site's selector names can be a part of the editor
+  if (holds(element, field) || (selector && holds(selector, element))) {
+    return false;
+  }
+  // Or hold the field the user types in: it takes no text itself then
+  return holds(field, element) ? takesPromptByKind(field) && isTypedIn(element) : isTypedIn(element) || takesPromptByKind(element);
 }
 
 /**
@@ -699,10 +721,10 @@ export function isFocusInAnotherField(field: HTMLElement): boolean {
   return focused !== null && isAnotherField(focused, field);
 }
 
-/** Whether the focus is in `field`, in a shadow root it holds or is in too. */
+/** Whether the focus is in `field`, in a shadow root it holds or is in too, and not in another field inside it. */
 export function isFocusIn(field: HTMLElement): boolean {
   const focused = focusedElement();
-  return focused !== null && holds(field, focused);
+  return focused !== null && holds(field, focused) && !isAnotherField(focused, field);
 }
 
 /** Whether the user made `event` in a field of the page other than `field`: the one with the focus, or the one a text is dropped on. */
@@ -739,6 +761,8 @@ function writeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): 
       selectInsertionPoint(field, point);
     }
     const selection = field.ownerDocument.getSelection();
+    // What is selected goes, as with a key
+    selection?.deleteFromDocument();
     const { focusNode: node, focusOffset: offset } = selection ?? { focusNode: null, focusOffset: 0 };
     if (node instanceof Text) {
       node.insertData(offset, text);

@@ -1510,9 +1510,57 @@ describe('whether the user is in another field', () => {
       element.focus();
       expect([document.activeElement === element, isFocusInAnotherField(field)]).toEqual([true, false]);
     }
-    // What a component in the field keeps in its shadow root is in the field, as a key typed there is
+    // A Custom site's selector can name what holds the field the user types in, in a shadow root too: no editor
+    const holder = document.body.appendChild(document.createElement('div'));
+    holder.append(part);
     part.attachShadow({ mode: 'open' }).appendChild(document.createElement('input')).focus();
-    expect([document.activeElement === part, isFocusInAnotherField(field)]).toEqual([true, false]);
+    expect([document.activeElement === part, isFocusInAnotherField(holder)]).toEqual([true, false]);
+  });
+
+  // The path of a key typed there has the editor in it, and the editor "contains" it
+  it.each([
+    ...['password', 'text', 'number'].map((type) => `<input id="inner" type="${type}">`),
+    '<textarea id="inner"></textarea>', '<select id="inner"></select>', '<iframe id="inner"></iframe>',
+  ])('in %s inside the editor itself, they are: what is typed there is no text of the editor', (html) => {
+    const field = editable(`<p>Hi </p><div contenteditable="false">${html}</div><div id="host"></div>`);
+    const inner = field.querySelector<HTMLElement>('#inner') as HTMLElement;
+    inner.tabIndex = 0;
+    inner.focus();
+    expect([document.activeElement === inner, isFocusInAnotherField(field)]).toEqual([true, true]);
+    const root = (field.querySelector('#host') as HTMLElement).attachShadow({ mode: 'open' });
+    root.append(inner);
+    inner.focus();
+    expect([root.activeElement === inner, isFocusInAnotherField(field)]).toEqual([true, true]);
+  });
+
+  it.each(['<button id="inner"></button>', '<input id="inner" type="checkbox">', '<div id="inner" contenteditable="true"></div>'])('in %s inside the editor, they are not', (html) => {
+    const field = editable(`<p>Hi </p><div contenteditable="false">${html}</div>`);
+    const inner = field.querySelector<HTMLElement>('#inner') as HTMLElement;
+    inner.tabIndex = 0;
+    inner.focus();
+    expect([document.activeElement === inner, isFocusInAnotherField(field)]).toEqual([true, false]);
+  });
+
+  it('in an element whose text the page writes itself, with an EditContext, they are', () => {
+    const field = textarea('Hi ');
+    const canvas = focusIn('<canvas id="focused"></canvas>');
+    Object.defineProperty(canvas, 'editContext', { value: null, configurable: true });
+    expect(isFocusInAnotherField(field)).toBe(false);
+    Object.defineProperty(canvas, 'editContext', { value: {} });
+    expect(isFocusInAnotherField(field)).toBe(true);
+  });
+
+  it('in the field itself once the page made another control of it, they are, as long as it is one', () => {
+    const field = document.body.appendChild(document.createElement('input'));
+    field.focus();
+    const kinds = ['text', 'password', 'number', 'checkbox', 'submit', 'search'].map((type) => {
+      field.type = type;
+      return isFocusInAnotherField(field);
+    });
+    expect(kinds).toEqual([false, true, true, true, true, false]);
+    // Locked for now, it is the same field
+    field.readOnly = true;
+    expect(isFocusInAnotherField(field)).toBe(false);
   });
 
   it('in the search field of the Prompt selector, they are not', () => {
@@ -1587,6 +1635,29 @@ describe('typeAtCaret', () => {
 
     expect(field.value).toBe('Hi  a  b  there');
     expect(editingCommand).toHaveBeenCalledExactlyOnceWith('insertText', false, ' a  b ');
+  });
+
+  it('does nothing while a control inside the editor has the focus: the editing command would type in it', () => {
+    withEditingCommand();
+    const field = editable('<p>Hi </p><textarea></textarea>');
+    const inner = field.querySelector('textarea') as HTMLTextAreaElement;
+    inner.focus();
+    expect([typeAtCaret(field, 'you', null), inner.value, editingCommand.mock.calls.length]).toEqual([false, '', 0]);
+  });
+
+  it.each([
+    ['text', (field: HTMLElement) => { const text = field.querySelector('p')?.firstChild; document.getSelection()?.setBaseAndExtent(text as Node, 3, text as Node, 8); }, '<p>Hi you</p>'],
+    ['whole lines', (field: HTMLElement) => { document.getSelection()?.setBaseAndExtent(field, 0, field, 1); }, 'you'],
+  ])('without the editing command, replaces the %s selected in an editable element, as a key does', (_what, select, expected) => {
+    const field = editable('<p>Hi there</p>');
+    field.tabIndex = 0;
+    field.focus();
+    select(field);
+
+    typeAtCaret(field, 'you', insertionPointOf(field));
+
+    expect(field.innerHTML).toBe(expected);
+    expect(textBeforeCaret(field)?.endsWith('you')).toBe(true);
   });
 
   it('knows a field in a shadow root to have the focus', () => {

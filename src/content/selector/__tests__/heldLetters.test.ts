@@ -215,6 +215,15 @@ describe('an Enter that waits as the page closes the selector', () => {
     expect(byUser(pressed('Enter', how), field, 0)).toBe(true);
   });
 
+  it('in a field inside the editor, it is that field\'s', () => {
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    editor.tabIndex = 0;
+    const inner = editor.appendChild(document.createElement('input'));
+    keepWaitingEnter(() => editor);
+    expect([inner, editor].map((target) => { target.focus(); return byUser(pressed('Enter'), target, 0); })).toEqual([true, false]);
+  });
+
   it('in another field, it is that field\'s; and after a second none is looked at', () => {
     keepWaitingEnter(() => field);
     expect(byUser(pressed('Enter'), textarea(''), 0)).toBe(true);
@@ -269,6 +278,23 @@ describe('where the letters are typed', () => {
     expect(targets.map((target) => typedIn(inPlace, target))).toEqual([here, elsewhere, elsewhere, nowhere, here, here]);
     expect(targets.map((target) => typedIn(unknown, target))).toEqual([elsewhere, elsewhere, elsewhere, nowhere, here, here]);
     expect(targets.map((target) => typedIn(gone, target))).toEqual([elsewhere, elsewhere, elsewhere, nowhere, nowhere, nowhere]);
+  });
+
+  it('is not the field once the page made a password of it, nor a password inside the editor', () => {
+    const field = document.body.appendChild(document.createElement('input'));
+    const letters = new HeldLetters(field, null);
+    field.focus();
+    expect(typedIn(letters, field)).toBe('here');
+    field.type = 'password';
+    expect(typedIn(letters, field)).toBe('elsewhere');
+
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    editor.innerHTML = '<p>Hi </p><input type="password">';
+    const inEditor = new HeldLetters(editor, null);
+    field.blur();
+    expect([editor, editor.querySelector('p') as HTMLElement, editor.querySelector('input') as HTMLElement].map((target) => typedIn(inEditor, target)))
+      .toEqual(['here', 'here', 'elsewhere']);
   });
 });
 
@@ -351,6 +377,24 @@ describe('the letters given back', () => {
     field.focus();
 
     expect(field.textContent).toBe('Hi sthere');
+  });
+
+  it('go where the caret was, not beside the field inside the editor that has the focus meanwhile, where Chrome puts the selection', () => {
+    const field = document.body.appendChild(document.createElement('div'));
+    field.contentEditable = 'true';
+    field.tabIndex = 0;
+    field.innerHTML = '<p>Hi there</p><div contenteditable="false"><input type="password"></div>';
+    const [text, inner] = [field.firstChild?.firstChild ?? null, field.querySelector('input') as HTMLInputElement];
+    field.focus();
+    document.getSelection()?.collapse(text, 3);
+    const letters = holding(field, 's');
+    inner.focus();
+    document.getSelection()?.collapse(inner.parentNode, 0);
+
+    letters.giveBack(waiting);
+    field.focus();
+
+    expect([field.textContent, inner.value]).toEqual(['Hi sthere', '']);
   });
 
   it('go to the Platform\'s input field that has the focus when theirs left the page, and to no other field', () => {
@@ -443,6 +487,39 @@ describe('the letters that wait for the user to be back', () => {
     const search = focused('<input type="text">', host.attachShadow({ mode: 'open' }));
     host.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     expect([field.value, host.shadowRoot?.activeElement === search]).toEqual(['Hi ', true]);
+  });
+
+  it('go with a field the page made a password of: they are not typed in it, nor once it shows as text again', () => {
+    const field = document.body.appendChild(document.createElement('input'));
+    const other = textarea('');
+    other.focus();
+    waiting.type('su', () => ({ field, point: null }));
+    field.type = 'password';
+    field.focus();
+    expect(field.value).toBe('');
+    other.focus();
+    field.type = 'text';
+    field.focus();
+    expect(field.value).toBe('');
+
+    // One by the time they are given back: forgotten at once, before the focus moves
+    field.type = 'password';
+    waiting.type('su', () => ({ field, point: null }));
+    field.type = 'text';
+    field.blur();
+    field.focus();
+    expect(field.value).toBe('');
+  });
+
+  it('wait for an editor the page locks for now', () => {
+    const field = document.body.appendChild(document.createElement('div'));
+    field.contentEditable = 'false';
+    field.tabIndex = 0;
+    waiting.type('su', () => ({ field, point: null }));
+    textarea('').focus();
+    field.contentEditable = 'true';
+    field.focus();
+    expect(field.textContent).toBe('su');
   });
 
   it('go with their field', () => {

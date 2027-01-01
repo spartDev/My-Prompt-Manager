@@ -138,18 +138,16 @@ test.describe('What the user types in the field the page moved them to is in it'
       const field = await addOther(page, 'a password');
       await page.evaluate((selector) => {
         const draftField = document.querySelector<HTMLElement>(selector);
-        const look = (): void => {
+        // After the editor's own listener there. Moved before it, as the character is written, Lexical keeps its caret
+        // before the character, and puts it back there once the user is back, with no extension in the page too
+        draftField?.addEventListener('input', function look() {
           const text = draftField instanceof HTMLTextAreaElement ? draftField.value : draftField?.textContent;
           if (!text?.includes('//')) { return; }
-          observer.disconnect();
-          document.removeEventListener('input', look);
+          draftField?.removeEventListener('input', look);
           const { __other: other } = window as unknown as OtherWindow;
           (other as HTMLInputElement).value = 'pass';
           other.focus();
-        };
-        const observer = new MutationObserver(look);
-        if (draftField) { observer.observe(draftField, { subtree: true, childList: true, characterData: true }); }
-        document.addEventListener('input', look);
+        });
       }, PLATFORM_FIELD[platform]);
       await typeAtPace(cdp, '//word', 30);
       await page.waitForTimeout(300);

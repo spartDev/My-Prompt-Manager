@@ -9,7 +9,7 @@
 
 import { debug } from '../utils/logger';
 
-import { type InsertionPoint, insertionPointOf, isFocusIn, isInAnotherField, selectInsertionPoint, takesPrompt, typeAtCaret } from './inputText';
+import { type InsertionPoint, insertionPointOf, isAnotherKind, isFocusIn, isFocusInAnotherField, isInAnotherField, selectInsertionPoint, takesPrompt, typeAtCaret } from './inputText';
 import type { FindReplacement, Replacement } from './loadingField';
 
 /** The code of every key an input method takes (Chinese, Japanese, Korean...), the first of a word included, which `isComposing` misses. */
@@ -96,11 +96,12 @@ const WAITING_KEYS_MS = 1000;
  */
 export function keepWaitingEnter(fieldNow: () => HTMLElement): void {
   const now = performance.now();
-  const down = new KeysDown((event) => isInAnotherField(event, fieldNow()));
+  const isElsewhere = (event: Event): boolean => isInAnotherField(event, fieldNow());
+  const down = new KeysDown(isElsewhere);
   const over = new AbortController();
   const listening = { capture: true, signal: over.signal };
   window.addEventListener('keydown', (event) => {
-    if (event.isTrusted && event.timeStamp <= now && isSendingEnter(event) && event.composedPath().includes(fieldNow())) {
+    if (event.isTrusted && event.timeStamp <= now && isSendingEnter(event) && event.composedPath().includes(fieldNow()) && !isElsewhere(event)) {
       down.add(event);
       keepFromPage(event);
     }
@@ -121,6 +122,9 @@ interface Wait {
   address: string;
 }
 
+/** `place`, or null once the page made a password of its field, or another control that takes no Prompt: no letter is typed in it. */
+const plainOnly = (place: Replacement | null): Replacement | null => place && !isAnotherKind(place.field) ? place : null;
+
 /**
  * The letters typed after a `//` that wait for the user to be back in its field. Until the field has the focus,
  * they are not typed, and nothing is taken from what has it: a button or a link the user went to is theirs to
@@ -131,7 +135,7 @@ export class WaitingLetters {
 
   /** Types `text` where the caret is when the field has the focus, else keeps it until it has. */
   type(text: string, findPlace: Wait['findPlace'], address = window.location.href): void {
-    const place = findPlace();
+    const place = plainOnly(findPlace());
     if (place && !typeAtCaret(place.field, text, place.point)) {
       this.waits.add({ text, findPlace, address });
       window.addEventListener('focusin', this.look, true);
@@ -160,7 +164,7 @@ export class WaitingLetters {
   }
 
   private placeOf({ findPlace, address }: Wait): Replacement | null {
-    return window.location.href === address ? findPlace() : null;
+    return window.location.href === address ? plainOnly(findPlace()) : null;
   }
 
   /** Types what waits for the field that has the focus now, where its caret was, and forgets what can be typed no more. */
@@ -210,17 +214,23 @@ export class HeldLetters {
 
   /**
    * Notes where the caret is, if it is in the field. A range kept from before the editor drew its text
-   * again, as Lexical does once the `//` is out, is at the start of that text.
+   * again, as Lexical does once the `//` is out, is at the start of that text. With the focus in another field
+   * inside an editor, the page's selection is beside that field, and is no caret of the user's.
    */
   followCaret(): void {
-    this.caret = insertionPointOf(this.field) ?? this.caret;
+    if (!isFocusInAnotherField(this.field)) {
+      this.caret = insertionPointOf(this.field) ?? this.caret;
+    }
   }
 
   /**
-   * Whether the user made `event` where the letters are typed: in the field. Once ChatGPT's loading field has
-   * left the page, that is in the one in its place, or in none.
+   * Whether the user made `event` where the letters are typed: in the field, and in no other inside it. Once
+   * ChatGPT's loading field has left the page, that is in the one in its place, or in none.
    */
   isTypedHere(event: Event): boolean {
+    if (this.isTypedElsewhere(event)) {
+      return false;
+    }
     const path = event.composedPath();
     if (this.field.isConnected) {
       return path.includes(this.field);

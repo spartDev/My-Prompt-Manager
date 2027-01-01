@@ -321,7 +321,8 @@ export class PromptSelectorController {
   private watchEntry(opening: number, session: OpenSession, target: HTMLElement): void {
     const isEntering = (): boolean => opening === this.openings && this.isOpen;
     const takeFocusBack = (): boolean => {
-      if (!isEntering() || !target.contains(document.activeElement)) {
+      // For a `//`, not from another field inside its own, nor from its own, a password by now
+      if (!isEntering() || !target.contains(document.activeElement) || (session.entering && isFocusInAnotherField(target))) {
         return false;
       }
       this.host?.shadowRoot?.querySelector<HTMLElement>('.mpm-search')?.focus({ preventScroll: true });
@@ -711,7 +712,8 @@ export class PromptSelectorController {
     session.restoreFocus = false;
     // Closed by the page, once it has given another field the focus: that field keeps it. So does any control, a
     // button for one, as the selector enters: the next Enter is for it, not for the draft
-    if (isFocusInAnotherField(session.target) || (session.entering && this.isFocusOnPage(session))) {
+    const isInAnother = isFocusInAnotherField(session.target);
+    if (session.entering ? isInAnother || this.isFocusOnPage(session) : isInAnother && focusedElement() !== session.target) {
       return;
     }
     // The caret comes back with the focus: a contenteditable focused again takes it at its start
@@ -720,10 +722,11 @@ export class PromptSelectorController {
     }
   }
 
-  /** The control of the page other than the input field that has the focus; null when it is in the selector, or nowhere */
+  /** The control of the page other than the input field that has the focus, one inside an editor included; null when it is in the selector, or nowhere */
   private focusElsewhere(target: HTMLElement): HTMLElement | null {
     const active = focusedElement();
-    return active !== null && document.activeElement !== this.host && !target.contains(active) ? active : null;
+    return active !== null && active !== target && document.activeElement !== this.host
+      && (!target.contains(active) || isFocusInAnotherField(target)) ? active : null;
   }
 
   /** Whether a control of the page has the focus: neither the input field, the selector, nor the Prompts button */

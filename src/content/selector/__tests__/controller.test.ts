@@ -435,6 +435,92 @@ describe('PromptSelectorController', () => {
         }
       });
 
+      describe('inside the editor itself, or making a password of the field', () => {
+        const text = document.createElement('input');
+        const editor = document.createElement('div');
+        const inner = document.createElement('input');
+        beforeEach(() => {
+          text.type = 'text';
+          text.value = '';
+          inner.type = 'password';
+          editor.contentEditable = 'true';
+          editor.tabIndex = 0;
+          editor.innerHTML = '<p>Hi </p>';
+          editor.append(inner);
+          document.body.append(text, editor);
+        });
+        afterEach(() => {
+          text.remove();
+          editor.remove();
+        });
+        const places = [
+          ['a password in the editor', editor, inner, () => { inner.focus(); }],
+          ['the field, a password now', text, text, () => { text.type = 'password'; }],
+        ] as const;
+
+        it.each(places)('%s: while it loads, it stays closed, and takes neither the focus nor the letters', async (_what, target, place, move) => {
+          const takeTyped = vi.fn(() => 'su');
+          target.focus();
+          await openedAfter(() => controller.open(target, button, null, takeTyped), move);
+          expect([controller.isOpen, document.activeElement === place, takeTyped.mock.calls.length]).toEqual([false, true, 0]);
+        });
+
+        it.each(places)('%s: as it enters, it closes, and the letters are not typed there', async (_what, target, place, move) => {
+          target.focus();
+          callbacks.onOpenChange.mockImplementationOnce(() => { move(); place.focus(); });
+          await controller.open(target, button, null, () => 'su');
+          await pageIsDone();
+          expect([controller.isOpen, document.activeElement === place, place.value]).toEqual([false, true, '']);
+        });
+
+        it.each(places)('%s: once it has entered, that field keeps the focus, should the page close it too', async (_what, target, place, move) => {
+          for (const close of [() => { /* not closed */ }, () => { controller.close(); }]) {
+            target.focus();
+            await controller.open(target, button, null, () => 'su');
+            move();
+            place.focus();
+            close();
+            expect(document.activeElement).toBe(place);
+            await pageIsDone();
+            expect([document.activeElement === place, place.value]).toEqual([true, '']);
+            controller.destroy();
+            text.type = 'text';
+          }
+        });
+
+        it('a password in the editor, as the page then closes it: the password keeps the focus, and the letters wait for the editor', async () => {
+          editor.focus();
+          await controller.open(editor, button, null, () => 'su');
+          inner.focus();
+          controller.close();
+          expect([document.activeElement === inner, inner.value, editor.textContent]).toEqual([true, '', 'Hi ']);
+          editor.focus();
+          expect([inner.value, editor.textContent]).toEqual(['', 'Hi su']);
+        });
+
+        // Opened from the Prompts button on a field that takes no Prompt: the next Enter would send its form
+        it('a password the page gives the focus to as it closes does not keep it: the Prompts button has it', async () => {
+          text.type = 'password';
+          document.body.append(button);
+          button.focus();
+          await controller.open(text, button);
+          await pageIsDone();
+          text.focus();
+          controller.close();
+          expect(document.activeElement).toBe(button);
+        });
+
+        it('nor does it as the page gives it the focus while the selector opens: the search has it back', async () => {
+          text.type = 'password';
+          document.body.append(button);
+          button.focus();
+          await controller.open(text, button);
+          text.focus();
+          await pageIsDone();
+          expect(shadow()?.activeElement).toBe(search());
+        });
+      });
+
       it('the Prompts button opens it as before', async () => {
         await openedAfter(() => controller.open(field, button), () => { other.focus(); });
         expect(shadow()?.activeElement).toBe(search());
@@ -1307,6 +1393,20 @@ describe('PromptSelectorController', () => {
       await choose();
 
       expect(pill()?.getAttribute('data-kind')).toBe('failed');
+      expect(document.activeElement).toBe(button);
+    });
+
+    it.each(REFUSED_FIELDS)('nor does %s keep the keyboard the page gave it while the selector was closing', async (_kind, make) => {
+      const target = make();
+      callbacks.insert.mockResolvedValue(false);
+
+      await openFromButton(target);
+      // The selector takes the focus back once more as it enters: later, the page keeps it
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+      row('p1')?.click();
+      target.focus();
+      await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+
       expect(document.activeElement).toBe(button);
     });
 
