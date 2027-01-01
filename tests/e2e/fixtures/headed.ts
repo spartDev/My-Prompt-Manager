@@ -9,14 +9,18 @@
  */
 const HEADED_VARIABLE = 'E2E_HEADED';
 
-/** The flags that show the browser; `--debug=cli` is not one: an agent attaches to that run from a terminal */
-const HEADED_FLAGS = ['--headed', '--debug', '--debug=inspector'];
+/**
+ * The flags that show the browser. `--debug=cli`, or `--debug cli`, is not one: an agent attaches to that run
+ * from a terminal.
+ */
+const showsTheBrowser = (argument: string, next: string | undefined): boolean =>
+  argument === '--headed' || argument === '--debug=inspector' || (argument === '--debug' && next !== 'cli');
 
 export const isHeaded = (): boolean => process.env[HEADED_VARIABLE] === '1';
 
 export const passHeadedToWorkers = (argv: readonly string[]): void => {
   const inspector = process.env.PWDEBUG !== undefined && process.env.PWDEBUG !== '' && process.env.PWDEBUG !== '0';
-  if (inspector || argv.some((argument) => HEADED_FLAGS.includes(argument))) {
+  if (inspector || argv.some((argument, index) => showsTheBrowser(argument, argv[index + 1]))) {
     process.env[HEADED_VARIABLE] = '1';
   }
 };
