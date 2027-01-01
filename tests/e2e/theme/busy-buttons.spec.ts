@@ -65,6 +65,9 @@
  * editor-keep-both-save-busy-<surface>-<theme>.png, editor-new-category-busy-<surface>-<theme>.png,
  * editor-new-category-adding-<surface>-<theme>.png, editor-new-category-created-<surface>-<theme>.png and
  * editor-new-category-adding-save-busy-<surface>-<theme>.png.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -82,6 +85,7 @@ import { emulateForcedColors, systemColors } from '../utils/forcedColors';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.BUSY_BUTTONS_SCREENSHOTS ?? 'test-results/busy-buttons';
 
@@ -491,7 +495,11 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(sidePanel).toHaveCSS('cursor', 'pointer');
         expect((await heldWrites(page))?.writes).toBe(1);
       });
+    }
+  }
 
+  for (const theme of ONE_THEME) {
+    for (const surface of SURFACES) {
       test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to save interface mode', 'the test refuses the held write of the mode, as Chrome refuses a write');
         await seedLibrary(storage, { settings: { theme } });
@@ -548,7 +556,11 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect.poll(async () => (await storage.get<{ interfaceMode?: string }>('interfaceMode')).interfaceMode).toBe('sidepanel');
         expect((await heldWrites(page))?.writes).toBe(2);
       });
+    }
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
       // My-Prompt-Manager-6bvn: every switch of AI sites was disabled while any change saved, and Space on
       // one left the keyboard on the document
       test(`a switch of AI sites while its change saves (${surface.name}, ${theme}): the spinner in its knob, aria-disabled and never disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, never on the document; Space or a press does nothing; the other switches and "Open in" free; then saved`, async ({ page, storage, extensionId }) => {

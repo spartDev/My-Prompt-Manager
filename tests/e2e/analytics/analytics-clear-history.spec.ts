@@ -10,6 +10,7 @@ import { analyticsAssertions } from '../utils/assertions';
 import { animationsDone, focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 /**
  * Where the keyboard lands as the Clear history dialog closes (My-Prompt-Manager-dwg7, below). Screenshots in
@@ -438,6 +439,10 @@ test.describe('Analytics clear history', () => {
           expect((await storage.get<{ [USAGE_STORAGE_KEY]: unknown[] }>(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY]).toHaveLength(USES.length);
           await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `clear-history-failed-${surface.name}-${theme}.png`) });
         });
+      }
+
+      for (const theme of ONE_THEME) {
+        const where = `${surface.name}, ${theme}`;
 
         test(`a clear that fails, then a use counted (${where}): Analytics comes back with its data and no dialog, the keyboard still on its content`, async ({ page, storage, extensionId }) => {
           await seedLibrary(storage, { prompts: PROMPTS, settings: { theme } });

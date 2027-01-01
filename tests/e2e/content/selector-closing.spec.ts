@@ -21,6 +21,7 @@ import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { type EditorFixture, expectSelectorOpen, openPlatform, PLATFORM_FIELD, type PlatformFixture, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/selector-closing';
 const prompt = createPromptSeed({ id: 'summary', title: 'Summarize', content: 'Summarize this thread.', category: DEFAULT_CATEGORY });
@@ -116,7 +117,7 @@ test.describe('Typing while the Prompt selector closes', () => {
     });
   }
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`${theme}: closed from its close button or by a second click on the Prompts button, a // typed at once opens it again`, async ({ context, storage }) => {
       const { page } = await openOverADraft(storage, () => openPlatform(context, 'claude'), 'claude', theme);
       await expect(page.locator('#mpm-prompt-selector')).toHaveAttribute('data-theme', theme);

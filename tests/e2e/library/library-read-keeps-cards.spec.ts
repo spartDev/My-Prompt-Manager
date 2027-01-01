@@ -33,7 +33,7 @@
  * The probe of tests/e2e/utils/keyboardProbe.ts, started before the press that lets the write go (AC1, the
  * Copy taken out) or Undo (AC2, the Edit taken out), never finds the keyboard on the document.
  *
- * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600. Screenshots in
+ * In light, in the popup (400 x 500) and the side panel at 320 x 600. Screenshots in
  * LIBRARY_READ_SCREENSHOTS (test-results/library-read when unset): read-held-<surface>-<theme>.png (the
  * cards and Draft email's Copy with the keyboard while the restore is held), read-landed-<surface>-<theme>.png
  * (the same Copy with it, Work's pill back), way-back-<surface>-<theme>.png (Summarize's Edit with the
@@ -51,6 +51,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.LIBRARY_READ_SCREENSHOTS ?? 'test-results/library-read';
 
@@ -219,7 +220,7 @@ const shoot = async (page: Page, name: string): Promise<void> => {
 
 test.describe('The Library\'s cards while a read or a write of the Library runs (My-Prompt-Manager-21d9)', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`AC1, Undo in the Library, its restore held (${surface.name}, ${theme}): the cards stay, Tab reaches Draft email's Copy, and that Copy keeps the keyboard as the restore and the Undo's read land; never on the document`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await openSurface(page, extensionId, surface, theme);

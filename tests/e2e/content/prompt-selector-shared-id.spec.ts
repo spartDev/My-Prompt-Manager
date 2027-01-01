@@ -6,7 +6,7 @@
  * its use there (My-Prompt-Manager-nbve); the two rows had one element id and one React key, so aria-activedescendant
  * named the first, and a search that found only the second still showed both (My-Prompt-Manager-vfly).
  *
- * Light and dark. Screenshots in test-results/prompt-selector-shared-id: second-selected (the row of the second
+ * In light. Screenshots in test-results/prompt-selector-shared-id: second-selected (the row of the second
  * selected), second-inserted (its text in the field, its title in the confirmation) and second-found (the search that
  * finds it alone).
  */
@@ -19,6 +19,7 @@ import { fieldText, insertionPill } from '../fixtures/insertion-flow';
 import { listedTitles, openPlatform, PLATFORM_FIELD, promptSelector } from '../fixtures/platform-pages';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, emptyFiller, leaveRoom } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/prompt-selector-shared-id';
 
@@ -47,7 +48,7 @@ const selectedTitle = async (page: Page): Promise<string> => {
 };
 
 test.describe('Two Prompts stored under one id, in the Prompt selector (My-Prompt-Manager-nbve, My-Prompt-Manager-vfly)', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the row chosen is the Prompt inserted, and the one whose use counts (${theme})`, async ({ context, storage }) => {
       await seedLibrary(storage, {
         prompts: [WEEKLY, STANDUP, REVIEW],

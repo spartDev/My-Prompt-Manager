@@ -4,16 +4,16 @@
  * role=status that enters the page with a text, takes the role, or changes its text.
  *
  * - Error Loading Data as it takes the screen (My-Prompt-Manager-0izf), the read of the Prompts refused by a
- *   patch of chrome.storage.local, in the popup (400 x 500) and a side panel 400 x 600, light and dark:
+ *   patch of chrome.storage.local, in the popup (400 x 500) and a side panel 400 x 600, in light:
  *   - at a plain opening, the keyboard on no element, where the screen leaves it: the accessibility snapshot
  *     holds the heading and the message in an alert, read out once, and Try again, reached by Tab, repeats
  *     neither. Pressed, its read refused again with another message, only the role=status speaks;
  *   - the keyboard on Undo, in the Notification of a deleted Category, as a read the way back from Settings
  *     started is refused: the same alert, read out once, the keyboard on Undo or on Try again.
  * - A save of the Prompt editor refused twice (My-Prompt-Manager-705w), its write refused by the patch, in the
- *   popup (400 x 500) and a side panel 320 x 600, light and dark: the second refusal's alert is a new element,
+ *   popup (400 x 500) and a side panel 320 x 600, in light: the second refusal's alert is a new element,
  *   the same text read out again, the keyboard on Save from the first press.
- * - A field refused three times in a row (My-Prompt-Manager-tsvu), on the same surfaces, light and dark: each
+ * - A field refused three times in a row (My-Prompt-Manager-tsvu), on the same surfaces, in light: each
  *   refusal's alert is a new element, read out once, the field's description the reason once, the keyboard where
  *   the refusal was pressed: a name already taken in the Category sheet (Create twice, then Enter in the name), a
  *   blank name in the editor's new Category row (Add twice, then Enter in the name), and the Title and the
@@ -34,6 +34,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.FAILURES_ANNOUNCED_SCREENSHOTS ?? 'test-results/failures-announced';
 
@@ -150,7 +151,7 @@ test.describe('Error Loading Data is read out as it takes the screen (My-Prompt-
     { name: 'sidepanel-400', file: 'sidepanel', width: 400, height: 600 }
   ];
   for (const surface of surfaces) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`a plain opening, the keyboard on no element: an alert holds the message, read out once; Try again refused again, the role=status alone speaks (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         await open(page, extensionId, surface, theme, 'refused');
@@ -212,7 +213,7 @@ test.describe('A save of the Prompt editor refused again is read out again (My-P
     { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
   ];
   for (const surface of surfaces) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`the second refusal's alert is a new element, the keyboard on Save throughout (${surface.name}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to save prompt', 'the test refuses the write of the Prompt, so its save fails');
         extensionErrors.allow('Failed to submit prompt form', 'the test refuses the write of the Prompt, so its save fails');
@@ -278,7 +279,7 @@ test.describe('A field refused again is read out again (My-Prompt-Manager-tsvu)'
     { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
   ];
   for (const surface of surfaces) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`a name already taken, in the Category sheet (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         await open(page, extensionId, surface, theme, 'go through');

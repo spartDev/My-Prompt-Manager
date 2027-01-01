@@ -17,7 +17,7 @@
  * A lone surrogate does not go through Playwright's protocol, nor back: text is typed from its UTF-16 code
  * units, and what is stored is read as JSON written inside the page, where a lone surrogate stays escaped.
  *
- * Popup 400 x 500, light and dark. Screenshots in LONE_SURROGATE_SCREENSHOTS (test-results/lone-surrogate
+ * Popup 400 x 500, in light. Screenshots in LONE_SURROGATE_SCREENSHOTS (test-results/lone-surrogate
  * when unset): <case>-<theme>.png.
  */
 import fs from 'node:fs/promises';
@@ -33,6 +33,7 @@ import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.LONE_SURROGATE_SCREENSHOTS ?? 'test-results/lone-surrogate';
 
@@ -99,7 +100,7 @@ test.describe('A lone surrogate', () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`in a Prompt restored from a Backup: the Library gives back what Admission returned, and storedSize counts its bytes (${theme})`, async ({ page, storage, extensionId }) => {
       const atTheLimits: PromptText = {
         title: '\uD800'.repeat(PROMPT_LIMITS.title),

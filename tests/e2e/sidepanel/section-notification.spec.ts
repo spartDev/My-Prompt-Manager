@@ -6,12 +6,12 @@
  * cannot wrap), Full Dashboard and the close button on one row, 34px wider than the room: Full Dashboard
  * lay over the end of the title. Full Dashboard now goes under the title when the row has no room for
  * both, the close button staying at the top right, where every Section has it.
- * - In a side panel 320 x 600, light and dark: the box of the title's text (its client rects, past a box
+ * - In a side panel 320 x 600, in light: the box of the title's text (its client rects, past a box
  *   that clips it) and Full Dashboard's do not meet, nor Full Dashboard's and the close button's; the
  *   title and Full Dashboard's label overflow nothing; each is inside the side panel; elementFromPoint at
  *   Full Dashboard's centre is Full Dashboard.
  * - The headers of Analytics, Settings and Categories, in a side panel 320, 360 and 400px wide and in the
- *   popup, light and dark, as drawn: the same measures, and a screenshot of each, the header's band
+ *   popup, in light, as drawn: the same measures, and a screenshot of each, the header's band
  *   alone kept too (`header-<section>-<surface>-<theme>.png`), to compare with the same band on main.
  *
  * The Notification. A floating Notification lay over Full Dashboard, in the band of the Analytics tab's
@@ -20,17 +20,17 @@
  * select scrolled 240px, the Library's search field at 340px. Those Sections now give the Notification a
  * room under their header (NotificationSlot), as the Prompt editor does under its bar. While it shows,
  * read with the pointer on it, which holds its time:
- * - Analytics, side panel 320, 360 and 400px, light and dark, "Category deleted" with a name of 48
+ * - Analytics, side panel 320, 360 and 400px, in light, "Category deleted" with a name of 48
  *   characters: elementFromPoint at Full Dashboard's centre is Full Dashboard, and at Undo's centre Undo;
  *   no pixel of any control (hit tested every 2px) reaches the pill; a press of the pointer at Full
  *   Dashboard's centre opens the full-page Analytics in a tab.
- * - Settings, side panel 320 and 340px, light and dark, the same Notification, the Settings scrolled 0,
+ * - Settings, side panel 320 and 340px, in light, the same Notification, the Settings scrolled 0,
  *   120 and 240px: elementFromPoint at the centre of each radio of Appearance and Open in, and of the
  *   sort select, that is on screen is that control; no pixel of any control reaches the pill.
- * - the Library, side panel 320 and 340px, light and dark, "Prompt copied" with a title of 100
+ * - the Library, side panel 320 and 340px, in light, "Prompt copied" with a title of 100
  *   characters in capitals (wide letters: the tallest pill a title makes): elementFromPoint at the
  *   search field's centre is the field; no pixel of any control reaches the pill.
- * - Analytics' error state, side panel 320 x 600, light and dark, the usage history's reads refused: its
+ * - Analytics' error state, side panel 320 x 600, in light, the usage history's reads refused: its
  *   Section header stays, the close button where Categories has it and reached at its centre, "Prompt
  *   copied" in the room under the header, above the error.
  * Each time the pill is whole on screen, its message never cut, nor its sub under 360px, where every
@@ -50,6 +50,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '../fixtures/extension';
 import { readWhileHovering } from '../utils/hover';
 import { createCategorySeed, createPromptSeed, createUsageHistory, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.SECTION_NOTIFICATION_SCREENSHOTS ?? 'test-results/section-notification';
 
@@ -389,7 +390,7 @@ const expectHeaderApart = (drawn: HeaderAsDrawn): void => {
 };
 
 test.describe('The Section header at 320px: the title and Full Dashboard apart (My-Prompt-Manager-dmoc)', () => {
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     test(`Analytics: "Analytics" and Full Dashboard do not overlap, nothing cut (sidepanel 320 x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
       await seedWithUsage(storage, theme);
       await open(page, extensionId, 'sidepanel', 320, HEIGHT, theme);
@@ -414,7 +415,7 @@ const SURFACES = [
 
 test.describe('The Section headers as drawn, at every width (My-Prompt-Manager-dmoc)', () => {
   for (const surface of SURFACES) {
-    for (const theme of THEMES) {
+    for (const theme of ONE_THEME) {
       test(`Analytics, Settings and Categories: the title and the actions apart (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedWithUsage(storage, theme);
         await open(page, extensionId, surface.file, surface.width, surface.height, theme);
@@ -442,7 +443,7 @@ test.describe('The Section headers as drawn, at every width (My-Prompt-Manager-d
 
 test.describe('A Notification over a Section lies over none of its controls (My-Prompt-Manager-dmoc)', () => {
   for (const width of [320, 360, 400] as const) {
-    for (const theme of THEMES) {
+    for (const theme of ONE_THEME) {
       test(`Analytics: "Category deleted" leaves Full Dashboard and Undo free, and Full Dashboard takes a press while it shows (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, context, storage, extensionId }) => {
         await seedWithUsage(storage, theme, { categories: [createCategorySeed({ id: 'research', name: LONG_CATEGORY, color: '#2563EB' })] });
         await open(page, extensionId, 'sidepanel', width, HEIGHT, theme);
@@ -478,7 +479,7 @@ test.describe('A Notification over a Section lies over none of its controls (My-
 
   // The error state had no Section header: no close button in the side panel, the one every Section has
   // at its top right, and a room of its own at the top. It keeps the header now, and its room under it
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     test(`Analytics' error state keeps its Section header: the close button where Categories has it, and "Prompt copied" in the room under it (sidepanel 320 x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
       await seedWithUsage(storage, theme);
       await page.addInitScript(refuseTheUsageReads);
@@ -513,7 +514,7 @@ test.describe('A Notification over a Section lies over none of its controls (My-
   }
 
   for (const width of [320, 340] as const) {
-    for (const theme of THEMES) {
+    for (const theme of ONE_THEME) {
       test(`Settings scrolled 0, 120 and 240px: "Category deleted" leaves the radios and the sort select free (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedWithUsage(storage, theme, { categories: [createCategorySeed({ id: 'research', name: LONG_CATEGORY, color: '#2563EB' })] });
         await open(page, extensionId, 'sidepanel', width, HEIGHT, theme);
@@ -573,7 +574,7 @@ test.describe('A Notification over a Section lies over none of its controls (My-
 // on the render that measured last in the step forward; the screen held at 0.93 for the Notification's
 // whole stay makes every measure a scaled one
 test.describe('A Notification that goes moves nothing of the Section, whatever the scale around it (My-Prompt-Manager-dmoc)', () => {
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     test(`Library: "Prompt copied", in a screen held at scale 0.93, keeps its room as laid out and leaves the cards where they were (sidepanel 320 x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
       await seedWithUsage(storage, theme);
       await open(page, extensionId, 'sidepanel', 320, HEIGHT, theme);

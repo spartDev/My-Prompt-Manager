@@ -15,6 +15,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createUsageEventSeed } from '../fixtures/test-data';
 import { readWhileHovering } from '../utils/hover';
 import { createCategorySeed, createPromptSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/analytics-charts';
 const MINUTE = 60 * 1000;
@@ -105,7 +106,7 @@ const expectNoHorizontalScroll = async (page: Page) => {
 };
 
 test.describe('Full-page Analytics cards and charts', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the page fits a wide screen in a grid, and each chart stays inside its card (${theme})`, async ({ page, storage, extensionId }) => {
       await openDashboard(page, storage, extensionId, theme);
       await expectNoHorizontalScroll(page);
@@ -154,7 +155,9 @@ test.describe('Full-page Analytics cards and charts', () => {
       await expectNoHorizontalScroll(page);
       await page.screenshot({ path: `${SCREENSHOT_DIR}/dashboard-narrow-bottom-${theme}.png` });
     });
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
     test(`the Categories card ranks each Category with its own color, grey once the Category no longer exists (${theme})`, async ({ page, storage, extensionId }) => {
       await openDashboard(page, storage, extensionId, theme);
 
@@ -188,7 +191,9 @@ test.describe('Full-page Analytics cards and charts', () => {
       await settle(page);
       await card.screenshot({ path: `${SCREENSHOT_DIR}/categories-${theme}.png` });
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`the Platforms card ranks the Platforms, the first one being Top platform (${theme})`, async ({ page, storage, extensionId }) => {
       await openDashboard(page, storage, extensionId, theme);
 

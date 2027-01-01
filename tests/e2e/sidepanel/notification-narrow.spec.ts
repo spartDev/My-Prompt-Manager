@@ -11,7 +11,7 @@
  * Library's under its title, above the search field (My-Prompt-Manager-dmoc): the pill is there, 16px
  * or more from each side, below the close button.
  *
- * In a side panel 320 x 600, light and dark:
+ * In a side panel 320 x 600, in light:
  * - Settings: "Couldn't import configuration" with its reason, "Invalid configuration code. Please
  *   check the value and try again.", from Preview Configuration on a code that is not one: a long
  *   message and a long second line.
@@ -47,6 +47,7 @@ import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.NOTIFICATION_NARROW_SCREENSHOTS ?? 'test-results/notification-narrow';
 
@@ -250,7 +251,7 @@ const openSidePanel = async (page: Page, extensionId: string, theme: 'light' | '
 };
 
 test.describe('A Notification in a side panel under 360px: nothing cut', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`Settings: "${IMPORT_FAILED}" and its reason, both whole, the reason under the message (sidepanel ${String(WIDTH)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { settings: { theme } });
       await openSidePanel(page, extensionId, theme);

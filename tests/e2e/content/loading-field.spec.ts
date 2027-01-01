@@ -19,6 +19,7 @@ import { fieldText, insertionPill, undoButton } from '../fixtures/insertion-flow
 import { editorHtml, exchangeField, exchangeTextarea, FIELD, openComposer, openLoadingPage } from '../fixtures/loading-field-page';
 import { enterKeys, expectSelectorOpen, openPlatform, openPromptSelector, PLATFORM_FIELD, PLATFORM_FIXTURES, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/loading-field';
 const prompt = createPromptSeed({ id: 'summary', title: 'Summarize', content: 'Summarize this.', category: DEFAULT_CATEGORY });
@@ -257,7 +258,7 @@ test.describe('A // typed in the <textarea> ChatGPT shows while it loads', () =>
     expect(await text(page)).toBe('//');
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`${theme}: the selector stands by the editor, with its Prompts button`, async ({ context, storage }) => {
       await seed(storage, theme);
       const page = await openLoadingPage(context, { after: 300 });

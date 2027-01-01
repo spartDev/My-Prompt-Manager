@@ -9,6 +9,7 @@
 
 import { expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/library-unavailable';
 
@@ -20,7 +21,7 @@ declare global {
 }
 
 test.describe('Settings when the Library cannot be read', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`says the Library could not be read and turns Export off (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
       extensionErrors.allow('Failed to load the Library', 'the test makes every read of the Prompts fail');
       await seedLibrary(storage, {

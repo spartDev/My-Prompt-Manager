@@ -83,6 +83,9 @@
  * Loading Data after an Undo's read was refused, the keyboard on Try again), editor-kept-<theme>.png (the
  * editor on what was typed, the read refused under it) and try-again-after-save-<theme>.png (Error Loading
  * Data as that editor closes, its save stored, the keyboard on Try again).
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -95,6 +98,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.LOAD_ERROR_FOCUS_SCREENSHOTS ?? 'test-results/load-error-focus';
 
@@ -416,7 +420,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
         }
       });
     }
+  }
 
+  for (const theme of ONE_THEME) {
     test(`the empty Library, its Prompts read failing once (${theme}): Enter on Try again brings it, the keyboard on "Write your first prompt"; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: [], settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1 });
@@ -433,7 +439,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       expect(await rejectedReads(page)).toBe(1);
       await expectNeverOnTheDocument(page, `Write your first prompt (${theme})`);
     });
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
     test(`another Section, a Category deleted from the keyboard, the Prompts read after the deletion failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Categories back, the keyboard on their tab; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories' });
@@ -502,7 +510,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expectTryAgainRingWhole(page, tryAgain, theme, 'after an Undo');
       await expectNeverOnTheDocument(page, `Try again, after an Undo whose read failed (${theme})`);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     test(`an Undo from the keyboard over Error Loading Data, the Prompts read after the deletion failing (${theme}): Try again takes the keyboard as Undo leaves; the Undo's read takes the screen away, and the Category's row has the keyboard as Categories show; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories' });
@@ -525,7 +535,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       expect(await rejectedReads(page)).toBe(1);
       await expectNeverOnTheDocument(page, `Try again, then Work's row, after an Undo over Error Loading Data (${theme})`);
     });
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
     test(`the Welcome's exit with Packs, the Prompts read after the add failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Library, the keyboard on the first card's Copy; never on the document`, async ({ page, storage, extensionId }) => {
       await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 0 }, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'prompts' });
@@ -558,7 +570,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       expect(await rejectedReads(page)).toBe(1);
       await expectNeverOnTheDocument(page, `Try again, then the first card's Copy (${theme})`);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     // CodeRabbit on PR #610 (src/App.tsx:568): the Copy asked by the Welcome's exit is still pending at
     // the press, and there is no card left to take the keyboard
     test(`the Welcome's exit with Packs, the Prompts read after the add failing, every Prompt deleted meanwhile from another surface (${theme}): Enter on Try again brings the empty Library, the keyboard on "Write your first prompt"; never on the document`, async ({ page, storage, extensionId }) => {
@@ -637,7 +651,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expect(pill).toBeChecked();
       await expectNeverOnTheDocument(page, `the Never used pill, Review's read held then let go (${theme})`);
     });
+  }
 
+  for (const theme of ['light', 'dark'] as const) {
     test(`Review in Analytics' Tidy up from the keyboard, its read refused (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Library on Never used, the keyboard on its pill; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, armed: true });
@@ -707,7 +723,9 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expect(page.getByTestId('load-status')).toHaveText('Your library is back');
       await expectNeverOnTheDocument(page, `All, after a busy Try again (${theme})`);
     });
+  }
 
+  for (const theme of ONE_THEME) {
     // My-Prompt-Manager-7v5k: on main, the held read's refusal brought Error Loading Data back over the
     // Library, the status still saying it was back and the keyboard on the document
     test(`a Try again whose read is held past the bound, a later Try again that brings the Library, then the held read refused (${theme}): the Library stays, no Error Loading Data, the role=status still says it is back, the keyboard on All; never on the document`, async ({ page, storage, extensionId }) => {

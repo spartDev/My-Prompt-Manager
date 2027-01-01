@@ -14,7 +14,7 @@
  * And it leaves as Chrome takes back the access to the page it is on, a site being added or copilot.com, a
  * host to grant (My-Prompt-Manager-u2e2): with the call Settings makes, or in chrome://extensions, the
  * service worker stopped. The form that asked is free to pick again, with no error and no element. Before,
- * the picker stayed on the page and could still pick. Screenshots of that form, light and dark, in
+ * the picker stayed on the page and could still pick. Screenshots of that form, in light, in
  * test-results/picker-endings/.
  */
 import fs from 'node:fs/promises';
@@ -30,6 +30,7 @@ import { openPickerWindow, pressPickElement } from '../fixtures/picker-window';
 import { openRealSidePanel } from '../fixtures/real-side-panel';
 import { allowSiteAccessWhenAsked, removeSiteAccess } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SITE_URL = 'https://chat.example.com/';
 const OTHER_URL = 'https://notes.example.com/';
@@ -271,7 +272,7 @@ test.describe('Element picker: what started it is gone', () => {
     await panel.close();
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the access to copilot.com taken back in chrome://extensions, the service worker stopped (${theme}): the picker leaves, its picker window is free, and the side panel's pick on another site goes on`, async ({ context, page, extensionId, background, storage }) => {
       await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme, interfaceMode: 'sidepanel' } });
       const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);

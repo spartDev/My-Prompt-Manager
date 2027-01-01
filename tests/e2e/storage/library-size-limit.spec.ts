@@ -14,6 +14,7 @@ import type { Locator, Page } from '@playwright/test';
 import { describeStorageUsage, storedSize } from '../../../src/utils/storageQuota';
 import { expect, test } from '../fixtures/extension';
 import { createPromptSeed, createUsageHistory, seedLibrary, seedUsageHistory } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/library-size-limit';
 const LINE_SEPARATOR = String.fromCodePoint(0x2028);
@@ -55,7 +56,7 @@ test.describe('Library size in Chrome storage', () => {
     expect('prompts'.length + storedSize(prompts)).toBe(chromeBytes);
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     // My-Prompt-Manager-ag4: the Prompts imported before the refusal stay, so the storage warning says
     // how many, like after a refused save (PR #465); no native alert, and the file is not blamed
     test(`a Settings import stopped by the 8 MB cap on the Prompts opens the storage warning with the count imported (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {

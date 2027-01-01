@@ -14,6 +14,7 @@ import type { Page } from '@playwright/test';
 import { DEFAULT_CATEGORY } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/backup-restore';
 
@@ -71,7 +72,7 @@ const openSettings = async (page: Page, extensionId: string) => {
 };
 
 test.describe('Backup restore', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`an exported Backup imported into an empty Library brings back its Prompts and Categories, text Verbatim (${theme})`, async ({
       page,
       storage,

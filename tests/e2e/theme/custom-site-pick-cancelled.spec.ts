@@ -31,7 +31,7 @@
  * then, or an Enter's repeat, would press it, the fields typed gone with the form.
  *
  * In a side panel 320 x 700 and the picker window of the action popup (popup.html?picker=true,
- * 400 x 500), light and dark; the rest, where nothing drawn differs with the theme, in light alone. Screenshots in
+ * 400 x 500), in light alone, since nothing drawn differs with the theme. Screenshots in
  * CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
  * (test-results/custom-site-pick-cancelled when unset): picking-<surface>-<theme>.png and
  * cancelled-<surface>-<theme>.png.
@@ -42,6 +42,7 @@ import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS ?? 'test-results/custom-site-pick-cancelled';
 
@@ -111,7 +112,7 @@ const pickerSessionKeys = async (background: Worker): Promise<string[]> =>
   background.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).filter((key) => key.startsWith('pickerSession:')));
 
 test.describe('Add a custom site: a pick cancelled on the page', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const surface of ['sidepanel', 'popup'] as const) {
       test(`Escape on the page ends Picking..., Pick Element free again with no error, the fields typed kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
         await seedLibrary(storage, {

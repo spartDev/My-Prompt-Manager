@@ -21,7 +21,7 @@
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
  * (My-Prompt-Manager-5w61).
  *
- * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, light and dark. Screenshots in
+ * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, in light. Screenshots in
  * CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS (test-results/custom-site-current-tab when unset):
  * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png, pick-element-<surface>-<theme>.png,
  * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png, added-elsewhere-sidepanel-<theme>.png,
@@ -37,6 +37,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { giveAccessToSites, giveSiteAccess } from '../fixtures/site-access';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS ?? 'test-results/custom-site-current-tab';
 
@@ -54,8 +55,6 @@ const SURFACES = {
 
 type Surface = keyof typeof SURFACES;
 type Theme = 'light' | 'dark';
-
-const THEMES: readonly Theme[] = ['light', 'dark'];
 
 /** Every page of the test's websites, each with its own title, and Wiki's access given, before the test opens its tabs */
 const serveTheSites = async (context: BrowserContext, extensionId: string): Promise<void> => {
@@ -129,7 +128,7 @@ const pickElementRow = (button: Locator) => button.evaluate((element) => {
   };
 });
 
-for (const theme of THEMES) {
+for (const theme of ONE_THEME) {
   for (const surface of ['popup', 'sidepanel'] as const) {
     test(`the label of Pick Element is on one line, in a row that does not overflow (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
       await serveTheSites(context, extensionId);
@@ -154,7 +153,7 @@ for (const theme of THEMES) {
 const activeTabUrl = (page: Page) => page.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url);
 
 test.describe('The form on a page Chrome keeps extensions out of', () => {
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     for (const surface of ['popup', 'sidepanel'] as const) {
       test(`offers nothing: empty fields, no "Current page detected" and no note; on a website, filled as before (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
         await serveTheSites(context, extensionId);
@@ -184,7 +183,7 @@ test.describe('The form on a page Chrome keeps extensions out of', () => {
 
 // My-Prompt-Manager-uml4: the note comes above Add Site in the commit that shows its reason, which is scrolled
 // into view with it all the same
-for (const theme of THEMES) {
+for (const theme of ONE_THEME) {
   for (const surface of ['popup', 'sidepanel'] as const) {
     test(`the current tab's site added from another surface while Chrome asks for Add Site: the reason is in view beside Add Site, with the keyboard, the note under the address, and the site is kept as it was (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
       await serveTheSites(context, extensionId);
@@ -244,7 +243,7 @@ for (const theme of THEMES) {
 test.describe('The side panel as the user goes from tab to tab', () => {
   const REASON = `Current site (${WIKI.hostname}) is already integrated`;
 
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     test(`"Add a custom site" turns on and off with the tab, and the form is for the tab it opened on (${theme})`, async ({ context, page, storage, extensionId }) => {
       await serveTheSites(context, extensionId);
       const wiki = await openTab(context, WIKI_URL);

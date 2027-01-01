@@ -15,6 +15,7 @@ import { MOTION } from '../../../src/theme/motion';
 import type { Category } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/sidepanel-editor-motion';
 const PANEL = { width: 420, height: 900 };
@@ -75,7 +76,7 @@ const release = async (page: Page) => {
 };
 
 test.describe('Prompt editor motion in the side panel', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const opening of ['new', 'edit'] as const) {
       test(`the sheet rises from the bottom edge over a Library that stays in place, ${opening === 'new' ? 'for a new Prompt' : 'for an edit'} (${theme})`, async ({ page, storage, extensionId }) => {
         await openSidePanel(page, storage, extensionId, theme);

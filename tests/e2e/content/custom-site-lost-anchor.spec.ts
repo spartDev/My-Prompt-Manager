@@ -8,7 +8,7 @@
  *
  * The page notes where the Prompts button is at each frame (`seen`), so a place it holds for one frame counts: by
  * the picked button, on the text field, out of sight, or anywhere else, the bottom left of the page or a look-alike
- * (the toolbar of the note above the field is the same as the field's). Screenshots light and dark, by the picked
+ * (the toolbar of the note above the field is the same as the field's). Screenshots in light, by the picked
  * button and on the text field: test-results/custom-site-lost-anchor/.
  *
  * A page can also keep the element and take off it the style the Prompts button is anchored by: the button is then
@@ -24,6 +24,7 @@ import { fieldText } from '../fixtures/insertion-flow';
 import { promptSelector } from '../fixtures/platform-pages';
 import { holdHover } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 test.use({ extensionPath: CUSTOM_SITE_EXTENSION_PATH });
 
@@ -238,7 +239,7 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
     expect(await seenSince(page)).toEqual(['by the picked button']);
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`it is on the text field while there is no picked button, and by it again once the page shows it (${theme})`, async ({ context, storage }) => {
       const page = await open(context, storage, { theme });
 

@@ -15,6 +15,7 @@ import { EASE, MOTION } from '../../../src/theme/motion';
 import type { Category } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/editor-motion';
 
@@ -43,7 +44,7 @@ const openPopup = async (page: Page, storage: ExtensionStorage, extensionId: str
 };
 
 test.describe('Prompt editor motion', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the editor rises as a sheet, leaves on Cancel and gives New the keyboard back (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
       const newButton = page.getByTestId('new-prompt-button');

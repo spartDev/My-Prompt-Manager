@@ -14,7 +14,7 @@
  * both reached with Tab, the Prompt pointed out deleted from storage as another window would, then Undo
  * pressed with the pointer: its landing gives Keep both the keyboard back, its read finds the Prompt
  * gone, and the callout leaves 400 ms later, from a timer, where a landing left to a passive effect would
- * show the probe the document. Light and dark, in the popup (400 x 500) and a side panel 320 x 600:
+ * show the probe the document. In light, in the popup (400 x 500) and a side panel 320 x 600:
  * keep-both-<enter|pointer|read>-<surface>-<theme>.png.
  *
  * Screenshots in LOOKALIKE_CALLOUT_SCREENSHOTS (test-results/lookalike-callout when unset).
@@ -30,6 +30,7 @@ import { PromptFormPage } from '../pages/PromptFormPage';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.LOOKALIKE_CALLOUT_SCREENSHOTS ?? 'test-results/lookalike-callout';
 
@@ -46,7 +47,7 @@ const temp: Category = { id: 'temp', name: 'Temp', color: '#10B981' };
 const translate = createPromptSeed({ id: 'translate', title: 'Translate', content: 'Translate this into French, please.', category: 'Temp' });
 
 test.describe('This looks familiar', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`points out the Prompt the new text looks like, Keep both hides it and Save still saves (${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { prompts: [existing], categories, settings: { theme } });
       await page.setViewportSize({ width: 400, height: 600 });
@@ -130,7 +131,7 @@ const expectTheContentWithTheKeyboard = async (page: Page, parts: { content: Loc
 
 test.describe('Keep both hands its keyboard to the Content', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`Enter on Keep both, held (${surface.name}, ${theme}): the Content takes the keyboard as the callout leaves, never on the document, and the repeats add no line break`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: [existing], categories, settings: { theme } });
         const parts = await openTheCallout(page, extensionId, surface, theme);

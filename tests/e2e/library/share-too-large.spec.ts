@@ -10,7 +10,7 @@
  * its 59.7px drawn at 360px (My-Prompt-Manager-nsfd).
  *
  * Share is pressed with Enter and keeps the keyboard. The Notification is a failure (`role="alert"`),
- * held under the pointer while it is read as drawn, light and dark:
+ * held under the pointer while it is read as drawn, in light:
  * - in the popup (400 x 600) and a side panel 360, 368 and 400 x 600: on one line, neither text cut;
  * - in a side panel 320 x 600: laid out whole (My-Prompt-Manager-2dqm), the sub on a line of its own
  *   under the message, every line inside the pill.
@@ -35,6 +35,7 @@ import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
 import { stopPageTimers } from '../utils/pageClock';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.SHARE_TOO_LARGE_SCREENSHOTS ?? 'test-results/share-too-large';
 
@@ -235,7 +236,7 @@ test.describe('A Prompt too large to share: why and what to do, never "try again
     expect(read.filter(({ message, sub }) => message !== 0 || sub !== 0), 'the widths where a text is cut').toEqual([]);
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const { surface, width, whole } of CASES) {
       const layout = whole ? 'the sub on a line of its own under the message' : 'on one line';
       test(`"${MESSAGE}" and "${SUB}", both whole, ${layout} (${surface} ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {

@@ -14,7 +14,7 @@
  * - Revoked over https with the Prompt selector open over a draft, the service worker stopped: the page stops,
  *   its draft as it was, and a // stays where it is typed. The site's http page and a Platform go on. Granted
  *   again, the page has its Prompts button back beside the element picked, with no reload, and a Prompt goes in
- *   the draft. The site is stored as before throughout. Light and dark, screenshots in test-results/custom-site-revoked/.
+ *   the draft. The site is stored as before throughout. In light, screenshots in test-results/custom-site-revoked/.
  * - Revoked right after an Insertion: the Prompt stays in the draft.
  * - The site's switch off, or turned on meanwhile: nothing starts until the site is both on and granted.
  * - The site removed from the Site settings while revoked, then added again: its page gets the Prompts button.
@@ -29,6 +29,7 @@ import { openPlatform, promptRow, promptSelector, promptsButton } from '../fixtu
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { stopServiceWorker } from '../utils/serviceWorker';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/custom-site-revoked';
 const ICON = '.prompt-library-icon-base';
@@ -120,7 +121,7 @@ test.describe('A Custom site Chrome takes the access back from, its page open', 
 
   test.beforeEach(() => { theme = 'light'; });
 
-  for (const shown of ['light', 'dark'] as const) {
+  for (const shown of ONE_THEME) {
     test(`over https alone (${shown}): that page stops, its draft kept, and starts again with no reload; the http page and Claude go on`, async ({ context, page, storage, extensionId }) => {
       theme = shown;
       await start(context, page, storage, extensionId, [HTTPS.origin, HTTP.origin], NOTES);

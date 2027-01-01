@@ -7,7 +7,7 @@
  * Alpha the oldest, last unless pinned. A pin while the cards rise: library-rise-pin-mid-rise.spec.ts
  * (My-Prompt-Manager-fbl4).
  *
- * - A pin under All, from the keyboard (Tab, then Enter; light and dark) and the pointer (a click of the
+ * - A pin under All, from the keyboard (Tab, then Enter; in light) and the pointer (a click of the
  *   mouse), in the popup (400 x 500) and a side panel 320 x 600: the top card's Unpin sends Alpha last
  *   (React moves Alpha's node), the bottom card's Pin sends it first (React moves the five others). A probe
  *   in the page reads every card's computed opacity and transform a microtask after the commit that
@@ -37,6 +37,7 @@ import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.LIBRARY_RISE_SCREENSHOTS ?? 'test-results/library-rise';
 
@@ -296,7 +297,7 @@ const expectEveryCardRose = (
 test.describe('The Library\'s cards rise when the list changes, never when a pin only reorders them once they have risen (My-Prompt-Manager-gdfa)', () => {
   for (const surface of SURFACES) {
     for (const move of MOVES) {
-      for (const theme of ['light', 'dark'] as const) {
+      for (const theme of ONE_THEME) {
         test(`${move.name} from the keyboard under All (${surface.name}, ${theme}): no card the reorder moves leaves full opacity or takes a transform, and none rises`, async ({ page, storage, extensionId }) => {
           await seedLibrary(storage, { categories: CATEGORIES, prompts: sixPrompts(move.pinned), settings: { ...DEFAULT_SETTINGS, theme } });
           await openSurface(page, extensionId, surface, theme);

@@ -43,6 +43,9 @@
  * room; category-row-320-<theme>.png; undo-refused-320-<theme>.png, the list still at its end under the refusal;
  * copy-refused-320-<theme>.png, the Copy with the keyboard once the room has grown twice; undo-<from>-to-<to>-<theme>.png, Undo with the keyboard after the
  * resize; save-from-content-320x400-<theme>.png, Edit Alpha with the keyboard, "Prompt saved" in the room.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -57,6 +60,7 @@ import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardPro
 import { CLOCK_TOLERANCE_MS, pageNow } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.NOTIFICATION_ROOM_KEYBOARD_SCREENSHOTS ?? 'test-results/notification-room-keyboard';
 
@@ -483,7 +487,7 @@ test.describe('The keyboard on Undo as the side panel is resized across 360px', 
   ] as const;
 
   for (const { from, to } of MOVES) {
-    for (const theme of THEMES) {
+    for (const theme of ONE_THEME) {
       test(`AC5: the keyboard on Undo of "Category deleted", resized from ${String(from)} to ${String(to)}px: Undo keeps the keyboard and the time stays held (sidepanel, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: [createPromptSeed({ id: 'one', title: 'One', category: 'Uncategorized' })], categories: CATEGORIES.slice(0, 4), settings: { theme } });
         await openSidePanel(page, extensionId, from, theme);
@@ -547,7 +551,7 @@ test.describe('The keyboard on Undo as the side panel is resized across 360px', 
 // good at 400px, "Category deleted" still there 8 s later; main runs it out
 test.describe('The keyboard on Undo as Cmd/Ctrl+K takes it to the Library\'s search', () => {
   for (const width of [400, 340] as const) {
-    for (const theme of THEMES) {
+    for (const theme of ONE_THEME) {
       test(`Ctrl+K from Undo in Analytics' room: the search has the keyboard and the Notification runs out its time (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts: [createPromptSeed({ id: 'one', title: 'One', category: 'Uncategorized' })], categories: CATEGORIES.slice(0, 4), settings: { theme } });
         await openSidePanel(page, extensionId, width, theme);
@@ -593,7 +597,7 @@ test.describe('The keyboard on Undo as Cmd/Ctrl+K takes it to the Library\'s sea
 // effect after the slot's): the room took the editor's scroller, rendered after the Section, for its own,
 // and scrolled the leaving sheet to the Content's ring. Only the Section's own scroller may move
 test.describe('Cmd/Ctrl+S from the editor\'s Content as the Library\'s room opens', () => {
-  for (const theme of THEMES) {
+  for (const theme of ONE_THEME) {
     test(`the leaving editor does not scroll (sidepanel 320 x 400, ${theme})`, async ({ page, storage, extensionId }) => {
       // Alpha's Content like no other Prompt's: "This looks familiar", under the Content, would leave as the
       // save locks the editor and shorten its scroller, whose scroll the browser then clamps, Notification or not

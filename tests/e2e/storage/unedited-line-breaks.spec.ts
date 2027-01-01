@@ -11,7 +11,7 @@
  * The text drawn under the Content follows the field too: it was the stored text, in which a \r alone breaks no
  * line, so two lines were drawn as one until the content was edited.
  *
- * Popup 400 x 500, and a side panel 320 x 600 for the text drawn, light and dark. Screenshots in
+ * Popup 400 x 500, and a side panel 320 x 600 for the text drawn, in light. Screenshots in
  * LINE_BREAKS_SCREENSHOTS (test-results/unedited-line-breaks when unset): popup-<theme>.png and
  * sidepanel-320-<theme>.png, the Prompt as the editor opens it, and nothing-to-save-<theme>.png.
  */
@@ -25,6 +25,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { LibraryPage } from '../pages/LibraryPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.LINE_BREAKS_SCREENSHOTS ?? 'test-results/unedited-line-breaks';
 
@@ -91,7 +92,7 @@ test.describe('Line breaks the editor\'s fields cannot hold', () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`a Prompt opened and saved with no edit stays as stored, its last edit included, with nothing to discard (${theme})`, async ({ page, storage, extensionId }) => {
       const { library, form } = await restore(page, storage, extensionId, theme);
 

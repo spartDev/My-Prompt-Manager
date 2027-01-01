@@ -27,6 +27,9 @@
  * CUSTOM_SITE_REFUSED_BEFORE_CHROME_SCREENSHOTS (test-results/custom-site-refused-before-chrome when
  * unset): manual-chosen-<surface>-<theme>.png, refused-<refusal>-<surface>-<theme>.png,
  * cancelled-<surface>-<theme>.png, row-waits-<surface>-<theme>.png and import-chosen-<surface>-<theme>.png.
+ *
+ * The tests that read nothing drawn in the colors of a theme run in light alone (ONE_THEME,
+ * tests/e2e/utils/themes.ts), whatever the surfaces above say.
  */
 import type { BrowserContext, Locator, Page, Worker } from '@playwright/test';
 
@@ -36,6 +39,7 @@ import { allowSiteAccessWhenAsked, giveAccessToSites } from '../fixtures/site-ac
 import { fillAddress } from '../utils/customSiteAddress';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = process.env.CUSTOM_SITE_REFUSED_BEFORE_CHROME_SCREENSHOTS ?? 'test-results/custom-site-refused-before-chrome';
 
@@ -316,7 +320,7 @@ test.describe('Add a custom site: a refusal made before Chrome is asked', () => 
 
 // The page's request to Chrome outlives Settings: App unmounts Settings for another Section
 test.describe('Add a custom site: Settings left and opened again while Add Site waits for Chrome', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const surface of ['popup', 'sidepanel'] as const) {
       test(`'Add a custom site' waits, opening nothing, Chrome asked once; free once Chrome answers (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
         await seed(context, extensionId, storage, theme, surface);

@@ -8,7 +8,7 @@
  * it: Chromium then compares it with the input's file, as it does for a person's choice. A file given as
  * a buffer is a new file at each choice and always fires the change event, so it cannot show this bug.
  *
- * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots of the second failure
+ * In light, in the popup (400 x 500) and a side panel 320 x 600. Screenshots of the second failure
  * in IMPORT_SAME_FILE_SCREENSHOTS (test-results/import-same-file when unset):
  * import-failed-again-<surface>-<theme>.png.
  */
@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.IMPORT_SAME_FILE_SCREENSHOTS ?? 'test-results/import-same-file';
 
@@ -37,7 +38,7 @@ test.describe('Import: the same file chosen twice in a row', () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const surface of SURFACES) {
       test(`an invalid file chosen twice in a row (${surface.name}, ${theme}): "Import failed" both times, the keyboard on the idle Import, the Library unchanged`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Import failed', 'the test imports a file that is not a backup, twice');

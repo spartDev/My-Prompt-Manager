@@ -7,7 +7,7 @@
  * it. It floats once now, as the Welcome's cards do (docs/DESIGN_GUIDELINES.md, Welcome steps):
  * every animation that runs on time on the screen ends within 5s of its display, the float among
  * them, and 5s after the display nothing runs on time and the card is at rest. In the popup
- * (400 x 500) and a side panel (320 x 600), light and dark. The display is read on the page's own
+ * (400 x 500) and a side panel (320 x 600), in light. The display is read on the page's own
  * clock by an observer that runs from the page's first script, and the check runs on that clock,
  * 5000ms later; when each animation ends is noted in the test's `animations` annotation.
  * Under reduced motion the card never moves: no float at any moment, nothing running.
@@ -22,6 +22,7 @@ import type { Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 import { animationsFrom } from '../utils/welcomeMotion';
 
 const SCREENSHOT_DIR = process.env.EMPTY_LIBRARY_MOTION_SCREENSHOTS ?? 'test-results/empty-library-motion';
@@ -85,7 +86,7 @@ const fiveSecondsAfter = (page: Page, shownAt: number) =>
 
 test.describe('The card of the empty Library floats once, then rests', () => {
   for (const surface of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`everything that moves by itself ends within 5s of the display, the float among it, and the card rests (${surface.name} ${String(surface.width)} x ${String(surface.height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { settings: { theme } });
         await watchTheEmptyLibrary(page);

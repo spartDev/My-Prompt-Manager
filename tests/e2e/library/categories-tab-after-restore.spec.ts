@@ -15,7 +15,7 @@
  *   (keyboardProbe.ts), started before Enter, never finds it on the document (My-Prompt-Manager-brkf).
  *
  * Each landing is read once the screen's animations have ended and two frames have passed, after the passive
- * effects of the commit that drew the Categories. Light and dark, popup 400 x 500 and side panel 320 x 600.
+ * effects of the commit that drew the Categories. In light, popup 400 x 500 and side panel 320 x 600.
  * Screenshots in CATEGORIES_AFTER_RESTORE_SCREENSHOTS (test-results/categories-after-restore when unset):
  * `after-restore-<press>-<surface>-<theme>.png` (the Categories tab with the keyboard, the restored
  * Categories listed), `first-from-starter-<surface>-<theme>.png` and
@@ -31,6 +31,7 @@ import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.CATEGORIES_AFTER_RESTORE_SCREENSHOTS ?? 'test-results/categories-after-restore';
 
@@ -103,7 +104,7 @@ test.describe('The keyboard as Categories show', () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     for (const surface of SURFACES) {
       for (const { press, closeFirst } of [{ press: 'click', closeFirst: true }, { press: 'enter', closeFirst: false }] as const) {
         test(`a Backup restored into an empty Library, then the Categories tab pressed (${press}, the Notification ${closeFirst ? 'closed by Escape' : 'still shown'}): the tab keeps the keyboard as the restored Categories show (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {

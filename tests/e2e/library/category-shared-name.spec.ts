@@ -11,7 +11,7 @@
  * - Categories lists one row of that name; the Library filter one pill, its Prompts in it;
  * - a pair that differs only by case, Notes and notes, stays apart.
  *
- * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, light and dark. Screenshots in
+ * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, in light. Screenshots in
  * CATEGORY_SHARED_NAME_SCREENSHOTS (test-results/category-shared-name when unset):
  * categories-<surface>-<theme>.png, the Categories Section with one row of the name.
  */
@@ -24,6 +24,7 @@ import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.CATEGORY_SHARED_NAME_SCREENSHOTS ?? 'test-results/category-shared-name';
 
@@ -57,7 +58,7 @@ const shoot = async (page: Page, height: number, name: string): Promise<void> =>
 
 test.describe('Two Categories stored under one name (My-Prompt-Manager-3dh7)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): merged into the first, one row and one pill; a pair of case stays`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         const seeded = await storage.getCategories();

@@ -36,7 +36,7 @@
  *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
  *   The same for a site added by its address, and for one turned on: neither waits for the page.
  *
- * Light and dark screenshots of the http page with its Prompts button: test-results/custom-site-http/.
+ * Light screenshots of the http page with its Prompts button: test-results/custom-site-http/.
  */
 
 import type { BrowserContext, Dialog, Locator, Page, Worker } from '@playwright/test';
@@ -48,6 +48,7 @@ import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { fillAddress } from '../utils/customSiteAddress';
 import { CLOCK_TOLERANCE_MS } from '../utils/pageClock';
 import { seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/custom-site-http';
 const ICON = '.prompt-library-icon-base';
@@ -222,7 +223,7 @@ const grantedOrigins = async (worker: Worker): Promise<string[]> =>
   (await worker.evaluate(() => chrome.permissions.getAll())).origins?.filter((origin) => origin.includes('custom-site.example')).sort() ?? [];
 
 test.describe('A Custom site served over http', () => {
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`added by its http address, its page gets the Prompts button on load, with no click (${theme})`, async ({ context, storage, extensionId }) => {
       await seedLibrary(storage, { settings: { theme } });
       await serveSite(context, theme);

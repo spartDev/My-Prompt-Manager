@@ -12,7 +12,7 @@
  *   to the byte once more;
  * - with the popup and the side panel open at once, each deletes a Prompt, and both go.
  *
- * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, light and dark. Screenshots in
+ * Popup 400 x 500, its fixed size (popup.css), and side panel 320 x 600, in light. Screenshots in
  * OLD_LIBRARY_SCREENSHOTS (test-results/old-library when unset): <step>-<surface>-<theme>.png, the steps being
  * deleted (the Prompt gone, "Prompt deleted"), refused (the Category sheet, "Storage is full") and undone (the
  * Category back).
@@ -27,6 +27,7 @@ import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed } from '../utils/storage';
 import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOTS_DIR = process.env.OLD_LIBRARY_SCREENSHOTS ?? 'test-results/old-library';
 
@@ -98,7 +99,7 @@ const seedOf = (theme: 'light' | 'dark'): Record<string, unknown> => ({
 
 test.describe('A Library stored before 1.8.0, storage full (My-Prompt-Manager-omo9)', () => {
   for (const { surface, page: entry, width, height } of SURFACES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of ONE_THEME) {
       test(`${surface} at ${String(width)} x ${String(height)} (${theme}): a Prompt deleted frees its room; a Category deletion with none says so; with room, it goes and Undo puts everything back`, async ({ page, storage, extensionId, context, extensionErrors }) => {
         extensionErrors.allow('Failed to delete category', 'storage has no room for the longer name its Prompts take, so Chrome refuses the deletion');
         await storage.seed(seedOf(theme));

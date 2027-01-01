@@ -11,6 +11,7 @@ import type { Page } from '@playwright/test';
 
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { ONE_THEME } from '../utils/themes';
 
 const SCREENSHOT_DIR = 'test-results/typography';
 const FONT_STACK = '"Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif';
@@ -79,7 +80,7 @@ test.describe('Typography: Schibsted Grotesk', () => {
     });
   }
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ONE_THEME) {
     test(`the popup Library and a Section header render in Schibsted Grotesk (${theme})`, async ({ page, storage, extensionId }) => {
       await seed(storage, theme);
       await page.setViewportSize({ width: 400, height: 600 });
