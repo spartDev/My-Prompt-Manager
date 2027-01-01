@@ -81,6 +81,7 @@ import {
   waitForBackgroundTarget,
   waitForFirstInstallRecords
 } from '../fixtures/extension';
+import { isHeaded } from '../fixtures/headed';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 import { typingDemoMs, watchWelcomeMotion } from '../utils/welcomeMotion';
 
@@ -170,7 +171,7 @@ const machine = () => {
     memoryGiB: Math.round(os.totalmem() / 2 ** 30),
     os: `${os.type()} ${os.release()}`,
     node: process.version,
-    headless: Boolean(process.env.CI),
+    headless: !isHeaded(),
     commit
   };
 };

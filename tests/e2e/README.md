@@ -371,7 +371,7 @@ Category's row (edit). It closes with a 280 ms exit, so the methods wait for it 
 
 ## 🔍 Debugging Tips
 
-1. **Use browser dev tools** in headed mode for debugging
+1. **See the browser** with `--headed` (runs are headless by default), or attach to the paused test from a terminal with `--debug=cli`
 2. **Add `await page.pause()`** to inspect state during test execution
 3. **Check test data** with `testDataManager.getStorageStats()`
 4. **Use specific assertions** for clearer error messages

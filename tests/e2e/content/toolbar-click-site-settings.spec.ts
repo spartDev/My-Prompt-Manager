@@ -34,6 +34,7 @@ import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/cu
 import { copyDistWithManifest } from '../fixtures/dist-copy';
 import { expect, test } from '../fixtures/extension';
 import { updateExtensionInPlace } from '../fixtures/extension-update';
+import { isHeaded } from '../fixtures/headed';
 import { PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 import { animationsDone } from '../utils/animations';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -96,7 +97,7 @@ const withExtension = async (
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-click-settings-'));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
-    headless: Boolean(process.env.CI),
+    headless: !isHeaded(),
     ignoreDefaultArgs: ['--disable-extensions'],
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
     timeout: process.env.CI ? 120_000 : 30_000
