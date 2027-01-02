@@ -1,0 +1,20 @@
+<!--
+  The field a signed-out visitor gets at copilot.cloud.microsoft: read on the live page on 2026-12-31
+  (ticket My-Prompt-Manager-1e9e) in Chromium with a new profile. Another page than the composer of a
+  signed-in account (m365copilot.html): a textarea, and a div that acts as the send button. The ids,
+  class names and ARIA labels are the page's own; its text, images and scripts are left out.
+  On the same day copilot.com showed a signed-out visitor a sign-in page with no field.
+-->
+<div class="unauth-prompt-input-wrap">
+  <div class="unauth-prompt-input-border">
+    <div class="unauth-prompt-input-field">
+      <textarea id="unauth-prompt-input" aria-label="Ask Copilot" rows="1"></textarea>
+      <div id="unauth-prompt-overlay" class="unauth-prompt-overlay" aria-hidden="true"></div>
+    </div>
+    <div id="unauth-prompt-submit" class="unauth-prompt-submit enabled" role="button" tabindex="0" aria-label="Send" title="Send" aria-disabled="false"></div>
+  </div>
+  <div id="unauth-prompt-pills" class="unauth-prompt-pills" role="toolbar" aria-label="Prompt categories">
+    <button type="button" class="unauth-prompt-pill" aria-pressed="false"></button>
+    <button type="button" class="unauth-prompt-pill" aria-pressed="false"></button>
+  </div>
+</div>

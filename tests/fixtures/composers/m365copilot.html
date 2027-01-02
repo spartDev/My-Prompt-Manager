@@ -1,45 +1,49 @@
 <!--
-  Microsoft 365 Copilot composer at copilot.cloud.microsoft/chat: NOT CAPTURED. Written by hand on
-  2026-11-15 (ticket My-Prompt-Manager-axv) from what was read on the live page, signed in with a
-  work account, where m365.cloud.microsoft/chat and copilot.microsoft.com redirect such an account:
-  the Lexical editor (data-lexical-editor, role="textbox", aria-label "Message Copilot"), the
-  composer's test ids (PlusMenuButton, grounding-menu, peek-pivot-files, bebop-lite-content-below)
-  and its buttons by ARIA label ("Add and manage sources", "Start dictation", "Open prompt gallery",
-  five with none). Read again on the live page on 2026-11-18 (ticket My-Prompt-Manager-14v), signed
-  in with a work account and an empty draft: the composer is the div
-  .fai-BebopLiteChatInput__inputWrapper, a grid of three columns (contentBefore, input, actions)
-  under a row for attachments. Its children, in order: the attachments div; the editor's span
-  (.fai-EditorInput), which holds the editor and its placeholder span; the capabilities div, empty
-  divs; the contentBefore div, an svg and the block div that holds the plus menu; and the span
-  .fai-BebopLiteChatInput__actions with the dictation button. With text in the draft, the send
-  button (type="submit", "Send") comes after the dictation button in that span. A button put after
-  the plus menu, in its block div, went to a second line under the "+" and widened the column,
-  which pushed the field right. The plus menu and dictation button render after the editor. The
-  capture needs a profile signed in with a work account; replace this file with a capture of the
-  live composer (npm run composers:capture -- --login once, then
-  npm run composers:capture -- --only m365copilot).
-  The Fluent composer of m365.cloud.microsoft that this file held before is checked in
-  src/content/core/__tests__/icon-placement-chains.test.ts.
-  Sanitized as scripts/composers/sanitize.ts writes a capture: of the attributes, only
-  contenteditable, role and type of the web platform's values, and what the Platform's selectors
-  read, with the selector's value; of the class names, only those the selectors name; the
-  wrappers that hold nothing the selectors read folded (the capabilities' nested empty divs), the
-  ones an anchor finds kept (the plus menu's div).
+  Microsoft 365 Copilot composer at copilot.cloud.microsoft/home: NOT CAPTURED by npm run
+  composers:capture, which cannot run in the browser signed in with a work account. Written on
+  2026-12-31 (ticket My-Prompt-Manager-1e9e) from the structure read on the live page in that browser,
+  with an empty draft (tags, ids, class names, roles, boxes and computed styles, no text), where
+  copilot.microsoft.com and m365.cloud.microsoft/chat both redirect such an account, then sanitized by
+  scripts/composers/sanitize.ts as a capture is. What the editor holds was not read.
+  The composer is a flex row that wraps, of three divs: the field's, with the Lexical editor and its
+  placeholder; the "+" with the file input; and the actions, as wide as the rest of the row, their
+  content at its end. The actions' first div (display: contents) holds the dictation button. Their
+  second one holds the send button and its tooltip: 0 px wide while the draft is empty, 32 px with
+  text, which pushes the dictation button 40 px left. Class names are hashed but for Fluent's
+  (fai-EditorInput, fui-Button, fx-Button), ids are generated, and the ARIA labels ("Message Copilot",
+  "Add attachments", "Start dictation", "Send") follow the page's language: the chain reads none.
+  The composer the page served in November 2026 is m365copilot-november-2026.html, and the page a
+  signed-out visitor gets is m365copilot-signed-out.html.
 -->
 <div>
-  <div></div>
-  <span>
-    <span contenteditable="true" data-lexical-editor="true" role="textbox"><p><br></p></span>
-    <span></span>
-  </span>
-  <div></div>
   <div>
-    <svg></svg>
+    <span></span>
+    <span></span>
+    <span>
+      <span role="textbox" contenteditable="true" data-lexical-editor="true"></span>
+      <span></span>
+    </span>
+  </div>
+  <div>
+    <button type="button">
+      <span>
+        <svg></svg>
+        <svg></svg>
+      </span>
+    </button>
+    <input type="file">
+  </div>
+  <div>
     <div>
-      <button type="button" data-testid="PlusMenuButton"></button>
+      <button type="button">
+        <svg></svg>
+      </button>
+    </div>
+    <div>
+      <button type="button">
+        <svg></svg>
+      </button>
+      <div></div>
     </div>
   </div>
-  <span class="fai-BebopLiteChatInput__actions">
-    <button type="button"></button>
-  </span>
 </div>

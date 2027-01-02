@@ -27,7 +27,7 @@ A test that imports a `.mjs` script needs the script's declarations beside it, a
 
 Every test file runs in **happy-dom** unless it says otherwise in a comment at its top:
 
-- `@vitest-environment jsdom` for a test whose assertions depend on how a real browser parses HTML or CSS. happy-dom refuses the selector `p[title="x\"<y"]`, which Chrome and jsdom accept, so a test that runs such a selector through `document.querySelector` fails under happy-dom although real browsers pass. Example: `src/utils/__tests__/configurationSecurity.test.ts`.
+- `@vitest-environment jsdom` for a test whose assertions depend on how a real browser parses HTML or CSS. happy-dom refuses the selector `p[title="x\"<y"]`, which Chrome and jsdom accept, so a test that runs such a selector through `document.querySelector` fails under happy-dom although real browsers pass. And happy-dom 21 checks only the first element of a `:has()`: `div:has(> div > input)` matches any div with a div in it, so a test passes where a real browser finds nothing. Examples: `src/utils/__tests__/configurationSecurity.test.ts`, and `src/content/core/__tests__/icon-placement-chains.test.ts` for the anchor chains.
 - `@vitest-environment node` for a test that touches no DOM, such as a test that reads source files. Examples: `src/theme/__tests__/rawColors.test.ts`, `src/test/guardrails/admission-guardrails.test.ts`.
 
 `globals: true` is on, but import `describe`, `it`, `expect` and `vi` from `vitest` explicitly, as the existing tests do.

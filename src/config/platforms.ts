@@ -295,7 +295,18 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
       'div[contenteditable="true"]', // Generic contenteditable fallback
       'textarea[placeholder*="Message"]', // Legacy textarea fallback
     ],
-    // copilot.cloud.microsoft first (M365_WORK_ACCOUNT_HOSTNAME): the composer is the div two levels above the editor, which
+    // Two composers of copilot.cloud.microsoft (M365_WORK_ACCOUNT_HOSTNAME) share the first anchor, the
+    // only one the icon goes to when the toolbar renders late, or before the user's pick (injector.ts).
+    // The one it serves today (read signed in with a work account on 2026-12-31, ticket
+    // My-Prompt-Manager-1e9e): its class names are hashed and its labels follow the user's language, so
+    // it is found by what its parts are, three divs side by side: the one around the Lexical editor, the
+    // one that holds the "+" and the file input after it (the "+" too, since a page may hold another
+    // file input), and the actions. The icon goes before the dictation button, alone in the actions'
+    // first div (display: contents, so the icon is laid out in the actions' row): the actions are as
+    // wide as the field, and the icon moves with the dictation button when the send button shows. The
+    // send button is one div deeper, in a div with no width while the draft is empty. With no dictation
+    // button, the icon goes first in the actions.
+    // The one it served in November 2026: the div two levels above the editor, which
     // holds it in a span beside an empty span (or the editor alone, as a capture folds a wrapper
     // that holds one element), then the plus menu and the dictation button (nesting read on the live
     // page signed in, 2026-11-15, ticket My-Prompt-Manager-axv). The plus menu is found by its
@@ -305,13 +316,16 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
     // button: on the field's row, with the field's start where it was. Not after the plus menu, which
     // sits alone in a block div: there the icon went to a second line under the "+" and widened the
     // column, which pushed the field (seen live on 2026-11-18, ticket My-Prompt-Manager-14v). Should
-    // the actions lose their class name, beside the plus menu's div, still on the row. Then Fluent's
-    // component class names of m365.cloud.microsoft, not its hashed ones, on the composer that holds
-    // its actions or its send button (an inner .fai-ChatInput holding neither is not the composer).
-    // Neither is captured, since both need sign-in: see tests/fixtures/composers/m365copilot.html.
+    // the actions lose their class name, beside the plus menu's div, still on the row.
+    // Each editor's own composer is its nearest match, and holds the button of one of the two only.
+    // Then Fluent's component class names of m365.cloud.microsoft, not its hashed ones, on the composer
+    // that holds its actions or its send button (an inner .fai-ChatInput holding neither is not the
+    // composer). None is captured, since all need sign-in: see tests/fixtures/composers/m365copilot.html.
     iconPlacement: {
-      composer: 'div:has(> span > [data-lexical-editor]):has([data-testid="PlusMenuButton"]), div:has(> [data-lexical-editor]):has([data-testid="PlusMenuButton"]), .fai-ChatInput:has(.fai-ChatInput__actions, button[type="submit"])',
+      composer: 'div:has(> div + div > button ~ input[type="file"]), div:has(> span > [data-lexical-editor]):has([data-testid="PlusMenuButton"]), div:has(> [data-lexical-editor]):has([data-testid="PlusMenuButton"]), .fai-ChatInput:has(.fai-ChatInput__actions, button[type="submit"])',
       anchors: [
+        { find: 'div:has([data-lexical-editor]) ~ div:has(> button ~ input[type="file"]) + div > div > button:not([data-prompt-library-icon]), .fai-BebopLiteChatInput__actions > button:not([data-prompt-library-icon])', relation: "before" },
+        { find: 'div:has([data-lexical-editor]) ~ div:has(> button ~ input[type="file"]) + div', relation: "inside-start" },
         { find: ".fai-BebopLiteChatInput__actions", relation: "inside-start" },
         { find: 'div:has(> [data-testid="PlusMenuButton"])', relation: "after" },
         { find: ".fai-ChatInput__actions", relation: "inside-start" },

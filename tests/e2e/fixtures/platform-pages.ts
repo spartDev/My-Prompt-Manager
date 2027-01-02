@@ -41,7 +41,8 @@ import { expect } from './extension';
  * at copilot.com, through `options.url`, before and after the grant.
  *
  * And one keeps the Fluent composer m365.cloud.microsoft served before it redirected a work account
- * to copilot.cloud.microsoft, so the content script is proven to run on that host still.
+ * to copilot.cloud.microsoft, so the content script is proven to run on that host still. Two more keep
+ * the composer copilot.cloud.microsoft served in November 2026, its toolbar on time or late.
  *
  * Every page counts the Enter keys that reach it, other than on a button, in
  * `window.__enterKeys`: the live sites send the message on Enter, so a test can prove a key
@@ -252,33 +253,51 @@ const M365COPILOT_FLUENT_HTML = plainPage(
 
 /**
  * The composer of Microsoft 365 Copilot where m365.cloud.microsoft and copilot.microsoft.com send a
- * work account, copilot.cloud.microsoft, as read on the live page on 2026-11-15 (ticket
- * My-Prompt-Manager-axv): the editor, a span in a span, in the composer div, which also holds the
- * plus menu in a div beside an svg, and the dictation button in a span, Fluent's actions
- * (.fai-BebopLiteChatInput__actions, read on 2026-11-18, ticket My-Prompt-Manager-14v). No send
- * button while the field is empty. The actions are the bar a test finds the Prompts button in.
+ * work account, copilot.cloud.microsoft, as read on the live page on 2026-12-31 (ticket
+ * My-Prompt-Manager-1e9e; tests/fixtures/composers/m365copilot.html), without its hashed class names:
+ * three divs, the editor's, the "+" with the file input, and the actions, a row whose content is at
+ * its end. The actions hold the dictation button in a div laid out as its content (display: contents)
+ * and the send button in a div 0 px wide until the field has text, which then pushes the
+ * dictation button 40 px left. The actions are the bar a test finds the Prompts button in.
  */
 const M365COPILOT_FIELD =
-  '<span><span class="field" data-lexical-editor="true" contenteditable="true" role="textbox" aria-label="Message Copilot"></span><span></span></span>';
+  '<div><span></span><span></span><div><span class="fai-EditorInput"><span class="field fai-EditorInput__input" data-lexical-editor="true" contenteditable="true" role="textbox" aria-label="Message Copilot"></span><span></span></span></div></div>';
 const M365COPILOT_BAR =
-  '<div><svg width="0" height="0"></svg><div><button type="button" data-testid="PlusMenuButton" aria-label="Add and manage sources">+</button></div></div>' +
-  '<span class="bar fai-BebopLiteChatInput__actions" data-e2e="toolbar"><button type="button" aria-label="Start dictation">Mic</button></span>';
+  '<div><button type="button" aria-label="Add attachments">+</button><input type="file" style="display: none;"></div>' +
+  '<div class="bar" data-e2e="toolbar" style="width: 480px; justify-content: safe flex-end;">' +
+  '<div style="display: contents;"><button type="button" aria-label="Start dictation" style="width: 32px; height: 32px; padding: 0;">Mic</button></div>' +
+  '<div data-e2e="send" style="flex: 0 0 auto; width: 0; margin-left: -8px; overflow: hidden;"><div><button type="button" aria-label="Send" aria-disabled="true" style="width: 32px; height: 32px; padding: 0;">Go</button></div></div>' +
+  '</div>';
+
+/** Shows the composer's send button while the field has text, as the live page does */
+const M365COPILOT_SEND = /* html */ `
+    <script>
+      const showSend = () => {
+        const send = document.querySelector('[data-e2e="send"]');
+        if (!send) { return; }
+        const hasText = document.querySelector('[data-lexical-editor]').textContent !== '';
+        send.style.width = hasText ? '32px' : '0';
+        send.style.marginLeft = hasText ? '0' : '-8px';
+      };
+      new MutationObserver(showSend).observe(document.querySelector('[data-lexical-editor]'), { childList: true, subtree: true, characterData: true });
+    </script>`;
 
 /** Its editor without the editor library, its toolbar on the page from the start */
-const M365COPILOT_HTML = plainPage('Microsoft 365 Copilot', M365COPILOT_FIELD, M365COPILOT_BAR, 'div');
+const M365COPILOT_HTML = plainPage('Microsoft 365 Copilot', M365COPILOT_FIELD, M365COPILOT_BAR, 'div')
+  .replace('</body>', `${M365COPILOT_SEND}\n  </body>`);
 
 /**
- * The live page renders the plus menu and the dictation button after the editor (live check,
- * 2026-11-15): this stand-in takes them out before the content script runs, and puts them back a
- * moment after the Prompts button shows, noting in `window.__placementBeforeToolbar` where the
- * button was until then. Meanwhile the composer holds what the live page first shows, a shell
+ * The live page rendered the plus menu and the dictation button after the editor (live check,
+ * 2026-11-15, with the composer of that month): this stand-in takes them out before the content
+ * script runs, and puts them back a moment after the Prompts button shows, noting in
+ * `window.__placementBeforeToolbar` where the button was until then. Meanwhile the composer holds what the live page first shows, a shell
  * whose "+" is `chat-input-attach-button`, with no plus menu and no dictation button (live check,
  * 2026-11-16). On a loaded machine the real toolbar came 44 s later: `window.__toolbarDelay`, set
  * before the page loads, says after how many milliseconds it comes (500 otherwise).
  */
 const LATE_TOOLBAR = /* html */ `
     <script>
-      const composer = document.querySelector('[data-lexical-editor]').parentElement.parentElement;
+      const composer = document.querySelector('[data-e2e="toolbar"]').parentElement;
       const late = Array.from(composer.children).slice(1);
       for (const element of late) { element.remove(); }
       const shell = document.createElement('div');
@@ -297,6 +316,22 @@ const LATE_TOOLBAR = /* html */ `
       });
       waitForButton.observe(document.body, { childList: true, subtree: true, attributes: true });
     </script>`;
+
+/**
+ * The composer copilot.cloud.microsoft served in November 2026, whose anchors the chain keeps, without
+ * the editor library: the editor, a span in a span, in the composer div, which also holds the
+ * plus menu in a div beside an svg, and the dictation button in a span, Fluent's actions
+ * (.fai-BebopLiteChatInput__actions, read on 2026-11-18, ticket My-Prompt-Manager-14v). Its toolbar is
+ * on the page from the start, or rendered after the editor (LATE_TOOLBAR), as it was live.
+ */
+const M365COPILOT_NOVEMBER_HTML = plainPage(
+  'Microsoft 365 Copilot',
+  '<span><span class="field" data-lexical-editor="true" contenteditable="true" role="textbox" aria-label="Message Copilot"></span><span></span></span>',
+  '<div><svg width="0" height="0"></svg><div><button type="button" data-testid="PlusMenuButton" aria-label="Add and manage sources">+</button></div></div>' +
+  '<span class="bar fai-BebopLiteChatInput__actions" data-e2e="toolbar"><button type="button" aria-label="Start dictation">Mic</button></span>',
+  'div'
+);
+const M365COPILOT_NOVEMBER_LATE_HTML = M365COPILOT_NOVEMBER_HTML.replace('</body>', `${LATE_TOOLBAR}\n  </body>`);
 
 /**
  * What a ProseMirror editor does with text it did not build itself: after each input it reads its
@@ -448,21 +483,26 @@ const PERPLEXITY_EDITOR_HTML = plainPage(
 /**
  * Microsoft 365 Copilot where a work account lands, copilot.cloud.microsoft: its composer
  * (M365COPILOT_FIELD), its toolbar rendered after the editor and the Prompts button
- * (LATE_TOOLBAR), the same Lexical editor as Perplexity's (lexicalEditor), and Copilot's own slash
- * menu (COPILOT_SLASH_MENU). Served at m365.cloud.microsoft (see the header).
+ * (LATE_TOOLBAR), its send button while the field has text (M365COPILOT_SEND), the same Lexical
+ * editor as Perplexity's (lexicalEditor), and Copilot's own slash menu (COPILOT_SLASH_MENU). Served
+ * at m365.cloud.microsoft (see the header).
  */
 const M365COPILOT_EDITOR_HTML = plainPage('Microsoft 365 Copilot', M365COPILOT_FIELD, M365COPILOT_BAR, 'div')
-  .replace('</body>', `${lexicalEditor('[data-lexical-editor]', COPILOT_SLASH_MENU)}${LATE_TOOLBAR}\n  </body>`);
+  .replace('</body>', `${lexicalEditor('[data-lexical-editor]', COPILOT_SLASH_MENU)}${M365COPILOT_SEND}${LATE_TOOLBAR}\n  </body>`);
 
 /**
  * The stand-ins for the live composers that are rich text editors: ProseMirror on ChatGPT and
  * Mistral (see PARAGRAPH_EDITOR), Lexical on Perplexity and on Microsoft 365 Copilot (see lexicalEditor).
  */
-export type EditorFixture = 'chatgpt-editor' | 'mistral-editor' | 'perplexity-editor' | 'm365copilot-editor' | 'm365copilot-fluent';
+export type EditorFixture = 'chatgpt-editor' | 'mistral-editor' | 'perplexity-editor' | 'm365copilot-editor' | 'm365copilot-fluent' | 'm365copilot-november' | 'm365copilot-november-late';
 
 export const EDITOR_FIXTURES: readonly EditorFixture[] = ['chatgpt-editor', 'mistral-editor'];
 
-/** Every stand-in page: the seven Platforms, the rich text editors four of them have live, and the composer M365 Copilot had at m365.cloud.microsoft. */
+/**
+ * Every stand-in page: the seven Platforms, the rich text editors four of them have live, and the
+ * composer M365 Copilot had at m365.cloud.microsoft. Not its composer of November 2026, whose field is
+ * the one of 'm365copilot': only where the Prompts button goes differs.
+ */
 export const ALL_FIXTURES: readonly (PlatformFixture | EditorFixture)[] = [...PLATFORM_FIXTURES, ...EDITOR_FIXTURES, 'perplexity-editor', 'm365copilot-editor', 'm365copilot-fluent'];
 
 /** The input field of each stand-in page. */
@@ -472,6 +512,8 @@ export const PLATFORM_FIELD: Record<PlatformFixture | EditorFixture, string> = {
   'perplexity-editor': '#ask-input',
   'm365copilot-editor': '[data-lexical-editor]',
   'm365copilot-fluent': '#m365-chat-editor-target-element',
+  'm365copilot-november': '[data-lexical-editor]',
+  'm365copilot-november-late': '[data-lexical-editor]',
   chatgpt: '#prompt-textarea',
   claude: '.ProseMirror',
   mistral: '.field',
@@ -488,6 +530,8 @@ const FIXTURES: Record<PlatformFixture | EditorFixture, { url: string; html: str
   // The composer of copilot.cloud.microsoft, served where no grant is needed (see the header)
   'm365copilot-editor': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_EDITOR_HTML },
   'm365copilot-fluent': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_FLUENT_HTML },
+  'm365copilot-november': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_NOVEMBER_HTML },
+  'm365copilot-november-late': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_NOVEMBER_LATE_HTML },
   chatgpt: { url: 'https://chatgpt.com/', html: CHATGPT_REACT_HTML },
   claude: { url: 'https://claude.ai/', html: CLAUDE_EDITOR_HTML },
   mistral: { url: 'https://chat.mistral.ai/', html: MISTRAL_HTML },

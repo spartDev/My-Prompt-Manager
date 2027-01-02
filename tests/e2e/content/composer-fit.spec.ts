@@ -13,8 +13,14 @@
  * - Mistral (My-Prompt-Manager-spc, read on 2026-11-17, signed in with an empty draft, signed out
  *   with an empty draft and with text): each button of the action row sits alone in a block <div>. A button put before the voice button, in its <div>,
  *   stacked above it and pushed it below the row.
- * - Microsoft 365 Copilot at copilot.cloud.microsoft (My-Prompt-Manager-14v, read on 2026-11-18,
- *   signed in with a work account and an empty draft): the composer is a grid of three columns,
+ * - Microsoft 365 Copilot at copilot.cloud.microsoft (My-Prompt-Manager-1e9e, read on 2026-12-31,
+ *   signed in with a work account, with an empty draft and with text): under the field, the "+", then
+ *   the actions with the dictation button at their end, as wide as the rest of the row. With text, the
+ *   send button shows and pushes the dictation button 40 px left: the button moves with it. No anchor
+ *   of the chain written for the composer of November 2026 is found there, so the button went on the
+ *   overlay.
+ * - The composer copilot.cloud.microsoft served in November 2026 (My-Prompt-Manager-14v, read on
+ *   2026-11-18, signed in with a work account and an empty draft): a grid of three columns,
  *   the "+" (in a block <div> of its own), the field and the actions with the dictation button. A
  *   button put after the "+", in its <div>, went to a second line under it and widened the first
  *   column, which pushed the field right. The case also checks that the field starts where it does
@@ -39,6 +45,8 @@ type Theme = 'light' | 'dark';
 
 interface ComposerCase {
   platform: string;
+  /** Names the test and its screenshots, when the Platform has more than one composer here */
+  name?: string;
   url: string;
   html: (theme: Theme) => string;
   /** The element whose box clips the composer's content */
@@ -47,6 +55,8 @@ interface ComposerCase {
   neighbour: string;
   /** The field, when the button must leave its start where it is without the button */
   field?: string;
+  /** How far left the neighbour goes once the field has text (a send button shows), the button with it */
+  shiftWithText?: number;
 }
 
 const GEMINI_COLORS = {
@@ -154,8 +164,55 @@ const M365COPILOT_COLORS = {
   dark: { page: '#1f1f1f', composer: '#292929', text: '#ffffff', border: '#525252' },
 };
 
-/** Microsoft 365 Copilot's composer at copilot.cloud.microsoft, as it was laid out on the live site on 2026-11-18 with an empty draft */
+/**
+ * Microsoft 365 Copilot's composer at copilot.cloud.microsoft, as it was laid out on the live site on
+ * 2026-12-31: the boxes and computed styles read there, the look by hand. Its send button shows while
+ * the field has text
+ */
 const m365copilotComposer = (theme: Theme): string => {
+  const colors = M365COPILOT_COLORS[theme];
+  return /* html */ `
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8" />
+    <title>Microsoft 365 Copilot</title>
+    <style>
+      body { margin: 0; padding: 48px 32px; background: ${colors.page}; color: ${colors.text}; font-family: sans-serif; }
+      .composer { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 20px 12px; position: relative; width: 718px; padding: 12px 10px; border-radius: 26px; background: ${colors.composer}; border: 1px solid ${colors.border}; }
+      .input { position: relative; box-sizing: border-box; flex: 0 0 100%; height: 28px; padding: 0 8px; }
+      .fai-EditorInput, [data-lexical-editor] { display: block; line-height: 28px; outline: none; }
+      .actions { display: flex; flex: 1 1 0; justify-content: safe flex-end; align-items: center; gap: 8px; }
+      .dictation { display: contents; }
+      .send { display: grid; flex: 0 0 auto; width: 0; height: 32px; margin-left: -8px; overflow: hidden; }
+      .with-text .send { width: 32px; margin-left: 0; }
+      button.platform { display: flex; align-items: center; justify-content: center; flex: 0 1 auto; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 16px; background: transparent; color: inherit; font: inherit; }
+      .send button.platform { background: ${colors.text}; color: ${colors.composer}; }
+    </style>
+  </head>
+  <body>
+    <div class="composer">
+      <div class="input">
+        <span></span>
+        <span></span>
+        <div><span class="fai-EditorInput"><span class="fai-EditorInput__input" data-lexical-editor="true" contenteditable="true" role="textbox" aria-label="Message Copilot"></span></span></div>
+      </div>
+      <div class="attach"><button type="button" class="platform" aria-label="Add attachments">+</button><input type="file" hidden /></div>
+      <div class="actions">
+        <div class="dictation"><button type="button" class="platform" aria-label="Start dictation">Mic</button></div>
+        <div class="send"><div><button type="button" class="platform" aria-label="Send">Go</button></div><div role="tooltip" hidden></div></div>
+      </div>
+    </div>
+    <script>
+      const field = document.querySelector('[data-lexical-editor]');
+      field.addEventListener('input', () => { document.querySelector('.composer').classList.toggle('with-text', field.textContent !== ''); });
+    </script>
+  </body>
+</html>`;
+};
+
+/** Microsoft 365 Copilot's composer at copilot.cloud.microsoft, as it was laid out on the live site on 2026-11-18 with an empty draft */
+const m365copilotComposerOfNovember = (theme: Theme): string => {
   const colors = M365COPILOT_COLORS[theme];
   return /* html */ `
 <!DOCTYPE html>
@@ -219,6 +276,16 @@ const CASES: ComposerCase[] = [
     // served where no grant is needed
     url: 'https://m365.cloud.microsoft/chat',
     html: m365copilotComposer,
+    composer: '.composer',
+    neighbour: 'button[aria-label="Start dictation"]',
+    field: '[data-lexical-editor]',
+    shiftWithText: 40,
+  },
+  {
+    platform: 'm365copilot',
+    name: 'm365copilot-november-2026',
+    url: 'https://m365.cloud.microsoft/chat',
+    html: m365copilotComposerOfNovember,
     composer: '.fai-BebopLiteChatInput__inputWrapper',
     neighbour: 'button[aria-label="Start dictation"]',
     field: '[data-lexical-editor]',
@@ -253,9 +320,9 @@ const openComposer = async (context: BrowserContext, url: string, html: string):
 };
 
 test.describe('The Prompts button fits in the composer', () => {
-  for (const { platform, url, html, composer, neighbour, field } of CASES) {
+  for (const { platform, name = platform, url, html, composer, neighbour, field, shiftWithText } of CASES) {
     for (const theme of ['light', 'dark'] as const) {
-      test(`PROOF: on ${platform}, the button sits inside the composer next to its own buttons (${theme})`, async ({
+      test(`PROOF: on ${name}, the button sits inside the composer next to its own buttons (${theme})`, async ({
         context,
         storage,
       }) => {
@@ -301,11 +368,17 @@ test.describe('The Prompts button fits in the composer', () => {
           expect(Math.abs(fieldStarts.withButton - fieldStarts.withoutButton)).toBeLessThanOrEqual(TOLERANCE);
         }
 
-        await page.screenshot({
-          path: `${SCREENSHOT_DIR}/${platform}-${theme}.png`,
-          clip: { x: 0, y: 0, width: composerBox.x + composerBox.width + 32, height: composerBox.y + composerBox.height + 48 },
-          animations: 'disabled',
-        });
+        const clip = { x: 0, y: 0, width: composerBox.x + composerBox.width + 32, height: composerBox.y + composerBox.height + 48 };
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}-${theme}.png`, clip, animations: 'disabled' });
+
+        if (shiftWithText !== undefined && field) {
+          // The send button shows: the button moves with its neighbour, and stays as far from it
+          await page.locator(field).click();
+          await page.keyboard.type('Hi');
+          await expect.poll(async () => (await page.locator(neighbour).boundingBox())?.x).toBeCloseTo(neighbourBox.x - shiftWithText, 0);
+          expect((await button.boundingBox())?.x).toBeCloseTo(buttonBox.x - shiftWithText, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}-with-text-${theme}.png`, clip, animations: 'disabled' });
+        }
 
         // The button placed there is live: it opens the Prompt selector
         await button.click();

@@ -392,6 +392,15 @@ describe('sanitizeComposer', () => {
     expect(serializeComposer(composer).replace(/\n\s*/g, '')).toBe('<form><div><button></button><div><button aria-label="voice"></button></div></div></form>');
   });
 
+  it('keeps a wrapper an anchor finds its element by, even with one child: folded, the chain would miss the element', () => {
+    const composer = composerOf('<form><div><div><button></button></div><i></i></div><div><div><b></b></div></div></form>');
+
+    sanitizeComposer(composer, sanitizeRulesOf([], ['form > div > div > button']));
+
+    // The button's wrapper stays; those of the b, which no anchor reads, fold
+    expect(serializeComposer(composer).replace(/\n\s*/g, '')).toBe('<form><div><div><button></button></div><i></i></div><b></b></form>');
+  });
+
   it('keeps the wrappers the anchors of a Platform find, read from its chain', () => {
     const composer = composerOf('<form><div><div><button aria-label="Voice Mode" type="button"></button></div></div></form>');
 
