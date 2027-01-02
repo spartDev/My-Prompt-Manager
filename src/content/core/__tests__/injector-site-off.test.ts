@@ -4,7 +4,8 @@
  * settings and follows their changes, and its injector reads no address of the page. Turned on, it
  * follows the focus and the address; turned off again, it lets both go, and forgets the fields the
  * user was in. A restart of the injector while the site stays on (an in-page
- * navigation, an edit of the Custom site) keeps them: the caret the user left is still theirs.
+ * navigation, an edit of the Custom site) keeps them: the caret the user left is still theirs. The letters
+ * typed after a `//` that wait for the user to be back in its field are forgotten by each of these cleanups.
  *
  * The real injector and the real Prompt selector controller, on the storage fake of
  * src/test/setup.ts. tests/e2e/content/site-turned-off.spec.ts proves the listeners of the built
@@ -263,5 +264,70 @@ describe('The fields the user was in, across the starts of the content script', 
     await vi.waitFor(() => { expect(listenersOf('keydown')).toEqual([SLASH_LISTENER]); });
 
     expect(whereThePromptGoes()).toBeNull();
+  });
+});
+
+describe('The letters typed after a // that wait for the user, across the cleanups of the content script', () => {
+  const SITE = { hostname: 'chat.example.com', displayName: 'Example', enabled: true, dateAdded: 1, positioning: { mode: 'custom', placement: 'after', selector: '#msg' } };
+  const storeSite = (site: Record<string, unknown>) =>
+    chrome.storage.local.set({ promptLibrarySettings: { platformChoices: {}, customSites: [site], debugMode: false } });
+  const byId = (id: string): HTMLElement => document.getElementById(id) as HTMLElement;
+  const field = (): HTMLTextAreaElement => byId('msg') as HTMLTextAreaElement;
+  const pressAsUser = (target: HTMLElement, key: string): void => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(event, 'isTrusted', { value: true });
+    target.dispatchEvent(event);
+  };
+
+  /** Types `//su` in the field, then the page moves the user to a password, where they type on */
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    setURL('https://chat.example.com/c/1');
+    document.body.innerHTML = '<textarea id="msg"></textarea><input id="password" type="password">';
+    await storeSite(SITE);
+    injector = new PromptLibraryInjector();
+    let read: () => void = () => { /* set below */ };
+    vi.spyOn(injector as unknown as { loadSelectorLibrary(): Promise<unknown> }, 'loadSelectorLibrary').mockReturnValue(new Promise((resolve) => { read = () => { resolve({ prompts: [], categories: [] }); }; }));
+    await injector.initialize();
+    await vi.advanceTimersByTimeAsync(200);
+    field().focus();
+    field().value = 'Hi //';
+    field().setSelectionRange(5, 5);
+    field().dispatchEvent(new InputEvent('input', { data: '/', inputType: 'insertText', bubbles: true, composed: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(field().value).toBe('Hi ');
+    pressAsUser(field(), 's');
+    pressAsUser(field(), 'u');
+    byId('password').focus();
+    pressAsUser(byId('password'), 'p');
+    // The Library read, the opening is over
+    read();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([field().value, listenersOf('focusin')]).toEqual(['Hi ', ['document focusin', 'document focusin (capture)', 'window focusin (capture)']]);
+  });
+
+  it('are in the field once the user is back in it, with no cleanup meanwhile', async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+    field().focus();
+    expect([field().value, listenersOf('focusin')]).toEqual(['Hi su', ['document focusin', 'document focusin (capture)']]);
+  });
+
+  it.each<[string, () => unknown, left: string[]]>([
+    ['the site is turned off', () => storeSite({ ...SITE, enabled: false }), []],
+    ['the Custom site is edited', () => storeSite({ ...SITE, positioning: { ...SITE.positioning, placement: 'before' } }), ['document focusin', 'document focusin (capture)']],
+    ['the page goes to another address and keeps the field', () => { setURL('https://chat.example.com/c/2'); }, ['document focusin', 'document focusin (capture)']],
+    ['the script is taken down', () => { injector?.cleanup(); }, []],
+  ])('are forgotten, and their listener gone, when %s', async (_when, change, left) => {
+    await change();
+    await vi.advanceTimersByTimeAsync(2100);
+    await vi.waitFor(() => { expect(listenersOf('focusin')).toEqual(left); });
+    field().focus();
+    expect([field().value, listenersOf('focusin')]).toEqual(['Hi ', left]);
+  });
+
+  it('are not typed in the field of another address, before the script has seen the page go there', () => {
+    setURL('https://chat.example.com/c/2');
+    field().focus();
+    expect(field().value).toBe('Hi ');
   });
 });

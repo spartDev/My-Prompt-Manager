@@ -11,6 +11,7 @@ import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../
 import type { CustomSite, PromptIdAsRead } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
+import { HeldLetters, startsSearch } from '../selector/heldLetters';
 import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
 import { heardOn, replacementOf, slashTargets } from '../selector/loadingField';
 import type { SelectorLibrary } from '../selector/selectorData';
@@ -64,6 +65,9 @@ export interface SPAState {
 
 /** How many frames a Prompts button is waited for before it is fitted: about five seconds, for a placement that loads a library first. */
 const PLACEMENT_FRAMES = 300;
+
+/** How long, at most, the letters typed after a `//` are held out of the input field while its Prompt selector opens: they show nowhere meanwhile. */
+const HOLD_LETTERS_MS = 1000;
 
 export class PromptLibraryInjector {
   private state: InjectorState;
@@ -407,41 +411,73 @@ export class PromptLibraryInjector {
    * with that removal (`editorSettled`): an editor that finishes later would take the focus back
    * from the selector. A `//` that cannot be removed stays as typed text, and the selector closed:
    * opening over it would leave it in the field when the selector is closed without an Insertion.
-   * The removal, the wait, then reading the Library, and React the first time, can take a moment:
-   * a user who goes on typing in the field meanwhile, or clicks elsewhere, wants their text or that
-   * other field, not a selector that takes the focus from them, so the opening is then dropped.
+   * The removal, the wait, then reading the Library, and React the first time, can take a moment: 40
+   * to 110 ms on a live page, when a key can come every 30. The letters typed meanwhile are the search,
+   * as those typed once the selector shows: they are held out of the field (heldLetters.ts), for a second
+   * at most, and the selector opens on them (My-Prompt-Manager-hlok). A user who does anything else in
+   * the field, a space or a slash right after the `//` included, or clicks elsewhere, wants their text or
+   * that other field, not a selector that takes the focus from them: the opening is then dropped. So does one
+   * who types in another field, a password for one, where the page has moved the focus: nothing typed there
+   * is held (My-Prompt-Manager-qxto). A focus moved with nothing typed is looked at as the selector would show
+   * (PromptSelectorController.open), since a page can give it back. Dropped, failed or closed by a cleanup, it
+   * gives the letters held to the field, before that action has its effect, or once the user is back in it.
    * `removed` is called once the removal is over, whatever its outcome, before the Library is read.
+   * `letter` is the key being handled, when that key made the `//` be read (listenForSelectorTrigger).
    */
-  private openFromTyping(field: HTMLElement, removed: () => void): void {
+  private openFromTyping(field: HTMLElement, removed: () => void, letter?: KeyboardEvent): void {
     let dropped = false;
     const teardowns = this.teardowns;
     const page = heardOn(field, this.state.hostname);
     const findReplacement = replacementOf(field, this.state.hostname);
+    const letters = new HeldLetters(field, findReplacement, (element) => this.isInputField(element));
     this.typedOpenings++;
-    // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
-    // field takes the focus): the user's own actions only, which are trusted events
+    const drop = (reason: string): void => {
+      debug('Prompt selector opening dropped while it was loading', { reason });
+      dropped = true;
+      this.selector.close(false);
+      letters.giveBack(this.selector.waiting);
+    };
+    let holding = true;
+    const limit = window.setTimeout(() => {
+      holding = false;
+      if (letters.text !== '') {
+        drop('time limit');
+      }
+    }, HOLD_LETTERS_MS);
+    // A key, a paste, a drop or a composed character in the field or in another one, or a click
+    // anywhere: the user's own actions only, which are trusted events
     const onUserAction = (event: Event): void => {
-      if (!event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
+      if (dropped || !event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
-      if (event.type === 'pointerdown' || event.composedPath().includes(field) || (findReplacement && !field.isConnected)) {
-        debug('The user went on while the prompt selector was loading, opening dropped', { action: event.type });
-        dropped = true;
-        this.selector.close(false);
+      const here = letters.isTypedHere(event);
+      if (here && holding && letters.hold(event)) {
+        return;
+      }
+      // In the field, text that comes with no key is only heard to be held with the letters before it. A
+      // key on what is no field, a button for one, is not text
+      if (here ? event.type !== 'beforeinput' : event.type === 'pointerdown' || letters.isTypedElsewhere(event)) {
+        drop(event.type);
       }
     };
-    const actions = ['keydown', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
+    const actions = ['keydown', 'beforeinput', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
     const stop = (): void => {
       for (const type of actions) {
         page.removeEventListener(type, onUserAction, true);
       }
+      window.clearTimeout(limit);
       // Called by a cleanup and at the end of the opening: counted once
       if (this.pending.delete(stop)) {
         this.typedOpenings--;
       }
+      letters.giveBack(this.selector.waiting);
     };
     for (const type of actions) {
       page.addEventListener(type, onUserAction, true);
+    }
+    if (letter) {
+      // Being handled already: the listeners just added do not hear it
+      onUserAction(letter);
     }
     // A cleanup takes these listeners away at once, whatever the opening still waits for
     this.pending.add(stop);
@@ -452,6 +488,7 @@ export class PromptLibraryInjector {
           return;
         }
         await editorSettled(field);
+        letters.followCaret();
       } finally {
         removed();
       }
@@ -459,7 +496,7 @@ export class PromptLibraryInjector {
       // for a field the Platform replaced, unless it is ChatGPT's loading one (loadingField.ts), or
       // when the Prompts button opened the selector
       if (!dropped && teardowns === this.teardowns && (field.isConnected || findReplacement) && !this.selector.isOpen) {
-        await this.selector.open(field, this.state.icon, findReplacement);
+        await this.selector.open(field, this.state.icon, findReplacement, () => letters.take());
       }
     };
     // Once the selector shows, what the user does is its own business: the listeners go
@@ -479,24 +516,19 @@ export class PromptLibraryInjector {
       // field) is not for the Prompt selector
       return path.includes(current) ? current : null;
     }
-    const selectors = this.platformManager.getAllSelectors();
-    for (const node of path) {
-      if (!(node instanceof HTMLElement)) {
-        continue;
+    return path.find((node): node is HTMLElement => node instanceof HTMLElement && this.isInputField(node)) ?? null;
+  }
+
+  /** Whether the Platform's selectors name `element` */
+  private isInputField(element: HTMLElement): boolean {
+    return this.platformManager.getAllSelectors().some((selector) => {
+      try {
+        return element.matches(selector);
+      } catch {
+        // A custom site's selector the browser does not parse
+        return false;
       }
-      const named = selectors.some((selector) => {
-        try {
-          return node.matches(selector);
-        } catch {
-          // A custom site's selector the browser does not parse
-          return false;
-        }
-      });
-      if (named) {
-        return node;
-      }
-    }
-    return null;
+    });
   }
 
   /**
@@ -509,8 +541,15 @@ export class PromptLibraryInjector {
     // While the // is taken out, and until the reads the slash's other events set have run, those
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
+    // The last read a slash set, while it waits. Chrome handles a key that waits before any timer: on a
+    // page busy with the slash, the next letter comes first, and the // would be read with it, as text
+    let waiting: ((letter?: KeyboardEvent) => void) | null = null;
     const onSlash = (page: EventTarget, event: Event): void => {
       if (this.standDownIfOrphaned() || this.selector.isOpen) {
+        return;
+      }
+      if (waiting && event instanceof KeyboardEvent && event.isTrusted && startsSearch(event)) {
+        waiting(event);
         return;
       }
       const field = this.triggerField(event);
@@ -534,7 +573,10 @@ export class PromptLibraryInjector {
       // before its character is written, and an editor that cancels beforeinput sends no input
       // event after it: only the read set by its beforeinput sees the //. A read that comes
       // after the // was taken out, or after the selector opened, does nothing
-      this.later(() => {
+      const read = (letter?: KeyboardEvent): void => {
+        if (letter && !letter.composedPath().includes(field)) {
+          return;
+        }
         // By its kind alone, which the page may have changed meanwhile (a password masked again): a
         // field it locks as it hears the character has the // all the same
         const before = field.isConnected && takesPromptByKind(field) ? textBeforeCaret(field) : null;
@@ -547,7 +589,14 @@ export class PromptLibraryInjector {
         // first: a // that stayed is not tried again
         this.openFromTyping(field, () => {
           this.later(() => { removing = false; }, 0);
-        });
+        }, letter);
+      };
+      waiting = read;
+      this.later(() => {
+        if (waiting === read) {
+          waiting = null;
+        }
+        read();
       }, 0);
     };
     // In the capture phase: a Platform's own slash menu (Microsoft 365 Copilot opens one on a /)

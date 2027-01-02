@@ -38,6 +38,10 @@
  * and opens nothing. It opens the selector while the page shows that password as text, and in a
  * read-only field once it is unlocked: the / key changes nothing in it before.
  *
+ * On a page whose picked element is a paragraph of the editor (My-Prompt-Manager-hlok), Chrome gives the
+ * keys to the editor, not to the paragraph. No letter typed fast after a // is lost: they come back to the
+ * editor when the Prompt selector does not open, and an editor the extension does not find keeps them all.
+ *
  * On a page served as application/xhtml+xml, whose tag names stay lowercase, the <textarea> takes
  * the keyboard back after Escape, and a Prompt chosen from the Prompts button arrives Verbatim. What
  * is typed as the selector closes goes in the draft, at its caret, and so does a Prompt. Its <textarea>
@@ -54,9 +58,11 @@ import type { BrowserContext, CDPSession, Locator, Page } from '@playwright/test
 
 import type { CustomSite, Prompt } from '../../../src/types';
 import { DEFAULT_CATEGORY } from '../../../src/types';
+import { silenceLibrary } from '../fixtures/content-script-world';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, undoButton } from '../fixtures/insertion-flow';
+import { typeAtPace } from '../fixtures/keys-in-a-burst';
 import { choosePrompt, ENTER_COUNTER, enterKeys, promptRow, promptSelector } from '../fixtures/platform-pages';
 import { fillAddress } from '../utils/customSiteAddress';
 import { readWhileHovering } from '../utils/hover';
@@ -904,6 +910,33 @@ test.describe('Content script on a custom site whose picked element takes no Pro
       await target.keyboard.type('//');
       await expect(selector).toBeVisible();
       expect(await fieldText(notes)).toBe('Draft ');
+    });
+  }
+
+  for (const { name, tag, meanwhile } of [
+    { name: 'an editor the extension finds: they wait for the focus', tag: 'div', meanwhile: 'Hi ' },
+    { name: 'an editor it does not find: they are typed as they come', tag: 'section', meanwhile: 'Hi //su' },
+  ]) {
+    test(`letters typed fast after a // are not lost when the picked element is a paragraph of ${name}`, async ({ context, storage, extensionId }) => {
+      const { target, notes, selector } = await openPicked(
+        context, storage, `<button id="away" type="button">Away</button><${tag} class="field" contenteditable="true"><p id="notes">Hi</p></${tag}>`,
+      );
+      const editor = target.locator('.field');
+      const text = async () => (await fieldText(editor)).replace(/\u00a0/g, ' ').trimEnd();
+      await silenceLibrary(target, extensionId);
+      await notes.click();
+      await target.keyboard.press('End');
+      await typeAtPace(await context.newCDPSession(target), ' //su', 30);
+      await target.locator('#away').focus();
+      // The time an opening has, and more
+      await target.waitForTimeout(1500);
+      await expect(selector).toBeHidden();
+      expect(await text()).toBe(meanwhile.trimEnd());
+      await expect(target.locator('#away')).toBeFocused();
+
+      await editor.focus();
+      await target.keyboard.type('m');
+      expect(await text()).toBe(`${meanwhile.replace('su', '')}sum`);
     });
   }
 });

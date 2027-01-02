@@ -18,8 +18,10 @@ import { debug, error as logError } from '../utils/logger';
 import { ThemeManager } from '../utils/theme-manager';
 
 import { loadSelectorFont } from './font';
+import { keepWaitingEnter, WaitingLetters } from './heldLetters';
+import { SELECTOR_HOST_ID } from './host';
 import type { FieldBox } from './InsertionFeedback';
-import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind } from './inputText';
+import { focusAtEnd, focusedElement, type InsertionPoint, insertionPointOf, isFocusInAnotherField, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind } from './inputText';
 import type { FindReplacement } from './loadingField';
 import { DURATION, prefersReducedMotion } from './motion';
 import { type AnchorRect, chooseSide, computePlacement, type Side } from './position';
@@ -28,7 +30,7 @@ import type { SelectorLibrary } from './selectorData';
 import { createSelectorStore, type PendingInsertion, type SelectorStore } from './selectorMachine';
 import { getSelectorCSS } from './selectorStyles';
 
-export const SELECTOR_HOST_ID = 'mpm-prompt-selector';
+export { SELECTOR_HOST_ID };
 
 /** Events that must not travel from the selector to the Platform's own listeners. */
 const CONTAINED_EVENTS = ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'paste', 'copy', 'cut'] as const;
@@ -77,6 +79,11 @@ interface OpenSession {
   findReplacement: FindReplacement | null;
   /** How many times the focus may still be taken back from `target`, once the `//` was followed there; null before */
   retakes: number | null;
+  /**
+   * Opened by a `//`, and the page is still reacting to it (watchEntry): closed by the page meanwhile, it
+   * gives what its search holds to the input field, where the user was typing
+   */
+  entering: boolean;
   teardown: () => void;
 }
 
@@ -104,16 +111,9 @@ const boxOf = (target: HTMLElement): FieldBox => {
   return { top: rect.top, left: rect.left, width: rect.width, height: rect.height, radius: window.getComputedStyle(target).borderRadius };
 };
 
-/** The element that has the focus, inside the open shadow roots of the page too, or null for none. */
-const focusedElement = (): HTMLElement | null => {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active instanceof HTMLElement && active !== document.body ? active : null;
-};
-
 export class PromptSelectorController {
+  /** The letters typed after a `//` that wait for the user to be back in its field. destroy() forgets them */
+  readonly waiting = new WaitingLetters();
   private readonly store: SelectorStore = createSelectorStore();
   private host: HTMLElement | null = null;
   private root: SelectorRoot | null = null;
@@ -227,9 +227,14 @@ export class PromptSelectorController {
    * Opens the selector over `target`: reads the Library, loads React on the first opening, then
    * shows the list. An opening that was superseded or cancelled while it loaded shows nothing.
    * With `findReplacement`, a `//` typed in ChatGPT's loading field is followed into the field that
-   * takes its place meanwhile, or once the selector is open.
+   * takes its place meanwhile, or once the selector is open. For a `//`, `takeTyped` hands over, as the
+   * selector shows, the letters typed since: it opens on their search, and gives them to the field should
+   * the page close it as it opens. It is not called when nothing shows. A `//` shows nothing, and takes no
+   * focus, when the user is in another field by then: what they type there, a password for one, would go on in
+   * the search, in clear (My-Prompt-Manager-qxto). The Prompts button opens the selector wherever they are. The
+   * letters that wait for them to be back in the field go in it first: a Prompt comes after them.
    */
-  async open(target: HTMLElement, trigger: HTMLElement | null, findReplacement: FindReplacement | null = null): Promise<void> {
+  async open(target: HTMLElement, trigger: HTMLElement | null, findReplacement: FindReplacement | null = null, takeTyped: (() => string) | null = null): Promise<void> {
     const opening = ++this.openings;
     this.loading = opening;
     this.loadingTrigger = trigger;
@@ -243,8 +248,18 @@ export class PromptSelectorController {
 
       const [library, { createSelectorRoot }] = await Promise.all([this.callbacks.loadLibrary(), import('./render')]);
       // Opened again, closed or destroyed while these loaded: this opening is no longer wanted
-      const at = target.isConnected ? { field: target, point } : findReplacement?.(target, point);
+      const isTyped = opening === this.openings && this.waiting.bringBack(target);
+      if (isTyped) {
+        // An editor that draws its text again puts its caret back then
+        await Promise.resolve();
+      }
+      const at = target.isConnected ? { field: target, point: isTyped ? insertionPointOf(target) : point } : findReplacement?.(target, point);
       if (opening !== this.openings || !at) {
+        return;
+      }
+      // Asked now, not as the focus moves: a page can move it for an instant and give it back
+      if (takeTyped && isFocusInAnotherField(at.field)) {
+        debug('The focus is in another field, the prompt selector stays closed');
         return;
       }
 
@@ -255,9 +270,11 @@ export class PromptSelectorController {
       const side = chooseSide(this.anchor({ target: at.field, trigger: current }), this.viewport());
       this.session = {
         target: at.field, trigger: current, side, restoreFocus: true, focusBefore, point: at.point, field: boxOf(at.field),
-        findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, teardown: this.listen(at.field, findReplacement !== null)
+        findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, entering: takeTyped !== null, teardown: this.listen(at.field, findReplacement !== null)
       };
       this.store.dispatch({ type: 'open', library });
+      // Read as it shows: no key comes in between, up to the focus in the search field
+      this.store.dispatch({ type: 'setQuery', query: takeTyped?.() ?? '' });
       this.callbacks.onOpenChange?.(true, current);
       // Open from here on: a click on the Prompts button that the page makes as it reacts closes it
       this.loading = null;
@@ -267,15 +284,17 @@ export class PromptSelectorController {
       if (opening !== this.openings) {
         return;
       }
+      // Or gave it to another field, which keeps it. ChatGPT's editor in the place of its loading field is not one
+      this.follow(this.session);
+      if (takeTyped && isFocusInAnotherField(this.session.target)) {
+        debug('The page gave another field the focus as the prompt selector opened, closing');
+        this.close(false);
+        return;
+      }
       // In this task, not in later ones of React's: a key typed before the search field has the focus goes to
       // the page, and one typed before React listens to the store replaces the last (My-Prompt-Manager-gmrk)
       this.root.renderNow(() => { this.render(); });
-      // An observer of the page can also give its field the focus a moment later: taken back, once
-      window.setTimeout(() => {
-        if (opening === this.openings && this.isOpen && target.contains(document.activeElement)) {
-          this.host?.shadowRoot?.querySelector<HTMLElement>('.mpm-search')?.focus({ preventScroll: true });
-        }
-      }, 0);
+      this.watchEntry(opening, this.session, target);
       debug('Prompt selector opened', { promptCount: library.prompts.length, side });
     } catch (err) {
       logError('Failed to open the prompt selector', err instanceof Error ? err : new Error(String(err)));
@@ -288,6 +307,53 @@ export class PromptSelectorController {
         this.loading = null;
       }
     }
+  }
+
+  /**
+   * Answers what the page does as it sees the selector enter, at once, in a promise or in its next task:
+   * it gives `target`, its field, the focus, or takes the selector out. Each is looked at as soon as the
+   * page's script is done. The keys that wait are handled before any timer: with a timer alone they went
+   * to the page's field, an Enter among them, which sends the message (My-Prompt-Manager-wxe4).
+   *
+   * The focus is taken back once then, and once more when that next task is over: a page that takes it
+   * each time its field loses it keeps it, as in 2.0.1.
+   */
+  private watchEntry(opening: number, session: OpenSession, target: HTMLElement): void {
+    const isEntering = (): boolean => opening === this.openings && this.isOpen;
+    const takeFocusBack = (): boolean => {
+      // For a `//`, not from another field inside its own, nor from its own, a password by now
+      if (!isEntering() || !target.contains(document.activeElement) || (session.entering && isFocusInAnotherField(target))) {
+        return false;
+      }
+      this.host?.shadowRoot?.querySelector<HTMLElement>('.mpm-search')?.focus({ preventScroll: true });
+      return true;
+    };
+    const closeIfOut = (): void => {
+      if (isEntering() && !this.host?.isConnected) {
+        debug('The page took the prompt selector out as it opened, closing');
+        this.finishClose();
+      }
+    };
+    let takenBack = false;
+    const onFocusIn = (): void => {
+      queueMicrotask(() => {
+        if (!takenBack) {
+          takenBack = takeFocusBack();
+        }
+      });
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    const outs = new MutationObserver(closeIfOut);
+    outs.observe(document.body, { childList: true });
+    // Out already: the page's own observers saw it enter before it was rendered
+    closeIfOut();
+    window.setTimeout(() => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      outs.disconnect();
+      closeIfOut();
+      takeFocusBack();
+      session.entering = false;
+    }, 0);
   }
 
   /** Where an Insertion goes in `target`: its caret or selection, or null for after what it holds. */
@@ -315,8 +381,11 @@ export class PromptSelectorController {
     this.callbacks.onOpenChange?.(true, trigger);
   }
 
-  /** Starts closing. `restoreFocus` false leaves the focus where it is (the input field is gone, or the user clicked elsewhere). */
-  close(restoreFocus = true): void {
+  /**
+   * Starts closing. `restoreFocus` false leaves the focus where it is (the input field is gone, or the user
+   * clicked elsewhere). `byClick`, the user's own: an Enter that waits comes after it, and is the page's.
+   */
+  close(restoreFocus = true, byClick = false): void {
     this.openings++;
     this.loading = null;
     if (!this.session) {
@@ -324,6 +393,10 @@ export class PromptSelectorController {
     }
     // Closed again while it closes: a focus already given back, or left to the user, is not taken back
     this.session.restoreFocus &&= restoreFocus;
+    // Escape and the Close button go to the store
+    if (!byClick) {
+      this.keepEnterFromPage(this.session);
+    }
     this.store.dispatch({ type: 'close' });
   }
 
@@ -350,6 +423,8 @@ export class PromptSelectorController {
     }
     // Nothing is inserted from a selector that is being removed (the site was disabled)
     this.finishClose(true);
+    // The site is turned off, or its page is another one: nothing more is typed there, nor the focus listened to
+    this.waiting.forget();
     for (const stopListening of this.insertionListeners) {
       stopListening();
     }
@@ -488,7 +563,7 @@ export class PromptSelectorController {
         return;
       }
       // The user clicked elsewhere: the focus is theirs
-      this.close(false);
+      this.close(false, event.isTrusted);
     };
 
     let frame: number | null = null;
@@ -586,7 +661,7 @@ export class PromptSelectorController {
    * is leaving.
    */
   private onStateChange(): void {
-    const { phase, pending } = this.store.getState();
+    const { phase, pending, query } = this.store.getState();
     if (!this.session || phase !== 'closing' || this.closeTimer !== null) {
       return;
     }
@@ -595,6 +670,34 @@ export class PromptSelectorController {
     if (pending === null) {
       this.follow(this.session);
       this.returnFocus(this.session);
+      this.giveSearchBack(this.session, query);
+    }
+  }
+
+  /**
+   * Types `query`, what the search holds, in the input field when the selector closes with nothing to
+   * insert while the page still reacts to its opening (`entering`): the user, who typed a `//` and went
+   * on, has not seen it. Closed later, the search goes with it.
+   */
+  private giveSearchBack(session: OpenSession, query: string): void {
+    if (!session.entering) {
+      return;
+    }
+    session.entering = false;
+    if (query !== '') {
+      this.waiting.type(query, () => session.target.isConnected ? { field: session.target, point: session.point } : null);
+      // The focus was the selector's, and goes back with them
+      if (!this.isFocusOnPage(session)) {
+        this.waiting.bringBack(session.target);
+      }
+    }
+  }
+
+  /** Closed by the page as it opens, the selector still has the Enter that waits: the user pressed it for a Prompt. */
+  private keepEnterFromPage(session: OpenSession): void {
+    if (session.entering) {
+      // The field can be replaced meanwhile (follow)
+      keepWaitingEnter(() => session.target);
     }
   }
 
@@ -607,16 +710,29 @@ export class PromptSelectorController {
       return;
     }
     session.restoreFocus = false;
+    // Closed by the page, once it has given another field the focus: that field keeps it. So does any control, a
+    // button for one, as the selector enters: the next Enter is for it, not for the draft
+    const isInAnother = isFocusInAnotherField(session.target);
+    if (session.entering ? isInAnother || this.isFocusOnPage(session) : isInAnother && focusedElement() !== session.target) {
+      return;
+    }
     // The caret comes back with the focus: a contenteditable focused again takes it at its start
     if (this.focusField(session) && session.point !== null) {
       selectInsertionPoint(session.target, session.point);
     }
   }
 
-  /** The control of the page other than the input field that has the focus; null when it is in the selector, or nowhere */
+  /** The control of the page other than the input field that has the focus, one inside an editor included; null when it is in the selector, or nowhere */
   private focusElsewhere(target: HTMLElement): HTMLElement | null {
     const active = focusedElement();
-    return active !== null && document.activeElement !== this.host && !target.contains(active) ? active : null;
+    return active !== null && active !== target && document.activeElement !== this.host
+      && (!target.contains(active) || isFocusInAnotherField(target)) ? active : null;
+  }
+
+  /** Whether a control of the page has the focus: neither the input field, the selector, nor the Prompts button */
+  private isFocusOnPage({ target, trigger }: OpenSession): boolean {
+    const elsewhere = this.focusElsewhere(target);
+    return elsewhere !== null && elsewhere !== trigger;
   }
 
   /**
@@ -686,8 +802,11 @@ export class PromptSelectorController {
     // another control of the page, the user took it there (Tab or Shift+Tab while it was closing)
     const focusLeft = this.focusElsewhere(session.target) !== null;
 
-    const { library, pending } = this.store.getState();
+    const { library, pending, query } = this.store.getState();
 
+    if (!pending) {
+      this.keepEnterFromPage(session);
+    }
     this.session = null;
     session.teardown();
     this.store.dispatch({ type: 'close' });
@@ -695,6 +814,9 @@ export class PromptSelectorController {
     this.callbacks.onOpenChange?.(false, session.trigger);
 
     if (discard) {
+      if (!pending) {
+        this.giveSearchBack(session, query);
+      }
       this.render();
       return;
     }
@@ -707,6 +829,7 @@ export class PromptSelectorController {
       this.showFeedback({ kind: 'failed', title: pending.prompt.title, target: null, field: session.field, previous: '' });
     } else {
       this.returnFocus(session);
+      this.giveSearchBack(session, query);
     }
     this.render();
   }

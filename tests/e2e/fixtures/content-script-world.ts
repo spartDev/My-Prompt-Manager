@@ -49,7 +49,30 @@ export const contentScriptWorld = async (page: Page, extensionId: string) => {
       });
       return result.value === true;
     },
+    /** Runs `expression` there: what the content script finds of `chrome` can be changed for one page */
+    evaluate: async (expression: string) => {
+      const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, contextId });
+      expect(exceptionDetails, expression).toBeUndefined();
+    },
     listeners: async () => [...(await listenersOf('document')), ...(await listenersOf('window'))].sort(),
     detach: () => cdp.detach(),
   };
+};
+
+/** The Library never answers: the opening ends another way */
+export const silenceLibrary = async (page: Page, extensionId: string): Promise<void> => {
+  await (await contentScriptWorld(page, extensionId)).evaluate('chrome.storage.local.get = () => { /* never answers */ };');
+};
+
+/** The Library answers once the function this returns is called */
+export const holdLibrary = async (page: Page, extensionId: string): Promise<() => Promise<unknown>> => {
+  const world = await contentScriptWorld(page, extensionId);
+  await world.evaluate(`{
+    const area = chrome.storage.local;
+    const get = area.get.bind(area);
+    const asked = [];
+    area.get = (keys, done) => { asked.push(() => { get(keys, done); }); };
+    globalThis.__readLibrary = () => { area.get = get; for (const read of asked) { read(); } };
+  }`);
+  return () => world.evaluate('__readLibrary()');
 };

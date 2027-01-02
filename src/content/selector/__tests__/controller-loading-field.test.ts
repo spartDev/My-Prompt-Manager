@@ -28,6 +28,8 @@ describe('PromptSelectorController, over a field the page replaces', () => {
   const search = (): HTMLElement | null => host()?.shadowRoot?.querySelector<HTMLElement>('.mpm-search') ?? null;
   const opened = () => vi.waitFor(() => { expect(document.activeElement).toBe(host()); });
   const closing = () => vi.waitFor(() => { expect(dialog()?.getAttribute('data-closing') ?? 'true').toBe('true'); });
+  /** Past the task in which the page can still react to the opening */
+  const openingOver = () => new Promise((resolve) => { setTimeout(resolve, 10); });
   /** The page gives its new field the focus; true when the selector has it back before anything else runs */
   const takeFocus = async (): Promise<boolean> => {
     next.focus();
@@ -73,7 +75,8 @@ describe('PromptSelectorController, over a field the page replaces', () => {
       field.replaceWith(next);
       next.focus();
     }).observe(document.body, { childList: true });
-    await controller.open(field, null, find);
+    // Opened by a //: a field that is not in the place of the first would keep the focus
+    await controller.open(field, null, find, () => '');
     await vi.waitFor(() => { expect(next.isConnected).toBe(true); });
     await opened();
     expect(dialog()?.getAttribute('data-closing')).toBe('false');
@@ -123,6 +126,7 @@ describe('PromptSelectorController, over a field the page replaces', () => {
   it('closes when no field took the place, and leaves the focus to the page while the field is still there', async () => {
     await controller.open(field, null, find);
     await opened();
+    await openingOver();
     // The page's own field, not replaced: the focus is not taken back, as without `find`
     field.focus();
     await Promise.resolve();
@@ -132,18 +136,23 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
-  it('listens to the focus of the page only when it can follow the field', async () => {
-    const listened = vi.spyOn(document, 'addEventListener');
-    onTestFinished(() => { listened.mockRestore(); });
-    const focusListeners = (): number => listened.mock.calls.filter(([type]) => type === 'focusin').length;
+  it('once open, listens to the focus of the page only when it can follow the field', async () => {
+    const [added, removed] = [vi.spyOn(document, 'addEventListener'), vi.spyOn(document, 'removeEventListener')];
+    onTestFinished(() => { added.mockRestore(); removed.mockRestore(); });
+    const focusListeners = (): unknown[] => {
+      const gone = removed.mock.calls.filter(([type]) => type === 'focusin').map(([, listener]) => listener);
+      return added.mock.calls.filter(([type, listener]) => type === 'focusin' && !gone.includes(listener));
+    };
     await controller.open(field, null);
     await opened();
-    expect(focusListeners()).toBe(0);
+    await openingOver();
+    expect(focusListeners()).toHaveLength(0);
     controller.close();
     await vi.waitFor(() => { expect(dialog()).toBeNull(); });
     await controller.open(field, null, find);
     await opened();
-    expect(focusListeners()).toBe(1);
+    await openingOver();
+    expect(focusListeners()).toHaveLength(1);
   });
 
   it('hears the press outside where it is told to: one the page stops at its window still closes it', async () => {

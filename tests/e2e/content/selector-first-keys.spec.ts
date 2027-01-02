@@ -5,49 +5,25 @@
  * after the first went to the page, its Enter too, which sends the message; letters typed after the second
  * replaced one another ('summar' left 'r').
  *
- * Such an instant lasts a few milliseconds. The page is held in it by a synchronous request, as a page
- * busy with its own work is, and the keys are sent meanwhile: they are the first thing Chrome gives the
- * page once it goes on.
+ * Such an instant lasts a few milliseconds: the page is held in it while the keys are sent
+ * (keys-in-a-burst.ts). What is typed before it is in selector-fast-typing.spec.ts.
  */
 
-import type { BrowserContext, CDPSession, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
-import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
-import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { expect, test } from '../fixtures/extension';
 import { insertionPill } from '../fixtures/insertion-flow';
-import { type EditorFixture, enterKeys, openPlatform, PLATFORM_FIELD, type PlatformFixture, promptSelector, promptsButton } from '../fixtures/platform-pages';
-import { createPromptSeed, seedLibrary } from '../utils/storage';
-
-const prompt = createPromptSeed({ id: 'summary', title: 'Summarize', content: 'Summarize this thread.', category: DEFAULT_CATEGORY });
-/** First in the list, and the one the last letter of 'summar' finds */
-const other = createPromptSeed({ id: 'review', title: 'Review', content: 'Review this diff.', category: DEFAULT_CATEGORY });
+import { draft, type HeldWindow, openDraft, pressKey, pressPaste, prompt, search, typeHeld, typeLetters } from '../fixtures/keys-in-a-burst';
+import { enterKeys, PLATFORM_FIELD, promptSelector } from '../fixtures/platform-pages';
 
 /** Where the page is held: as the Prompts button says the selector is open, or as the selector takes the focus */
 const INSTANTS = ['opens', 'takes the focus'] as const;
 type Instant = (typeof INSTANTS)[number];
 
-const HOLD_PATH = '/__e2e__/hold';
-/** How long the page stays held once the keys are sent: they reach it before it goes on */
-const HOLD_MS = 100;
-
-/** Opens the Platform's page with 'Hi ' in its field */
-const openDraft = async (context: BrowserContext, storage: ExtensionStorage, platform: PlatformFixture | EditorFixture) => {
-  await seedLibrary(storage, { prompts: [other, prompt], settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
-  const page = await openPlatform(context, platform);
-  await expect(promptsButton(page)).toHaveCount(1);
-  await page.locator(PLATFORM_FIELD[platform]).click();
-  await page.keyboard.type('Hi ');
-  return { page, cdp: await context.newCDPSession(page) };
-};
-
 /** Types `//`, and sends `keys` while the page is held in `instant` */
 const typeSlashesThen = async (page: Page, instant: Instant, keys: () => Promise<unknown>[]): Promise<void> => {
-  await page.evaluate(([path, at]) => {
-    const hold = (): void => {
-      const request = new XMLHttpRequest();
-      request.open('GET', path, false);
-      request.send();
-    };
+  await page.evaluate((at) => {
+    const hold = (): void => { (window as unknown as HeldWindow).__holdPage(); };
     if (at === 'takes the focus') {
       const onFocus = (event: FocusEvent): void => {
         if (event.target instanceof Element && event.target.id === 'mpm-prompt-selector') {
@@ -64,42 +40,10 @@ const typeSlashesThen = async (page: Page, instant: Instant, keys: () => Promise
         hold();
       }
     }).observe(document.body, { subtree: true, attributeFilter: ['aria-expanded'] });
-  }, [HOLD_PATH, instant] as const);
+  }, instant);
 
-  const held = new Promise<Promise<unknown>[]>((resolve, reject) => {
-    page.route(`**${HOLD_PATH}`, async (route) => {
-      let answered = 0;
-      const sent = keys();
-      for (const key of sent) {
-        void key.then(() => { answered++; });
-      }
-      await new Promise((goOn) => { setTimeout(goOn, HOLD_MS); });
-      expect(answered, 'the page answers no key while it is held').toBe(0);
-      await route.fulfill({ status: 200, body: '' });
-      resolve(sent);
-    }, { times: 1 }).catch(reject);
-  });
-  await page.keyboard.type('//');
-  await Promise.all(await held);
+  await typeHeld(page, () => page.keyboard.type('//'), keys);
 };
-
-const VIRTUAL_KEYS: Record<string, number> = { Enter: 13, Escape: 27 };
-
-/** One key, sent without waiting for the page; with `commands`, a shortcut of the browser rather than text */
-const pressKey = (cdp: CDPSession, key: string, commands?: string[]): Promise<unknown>[] => {
-  const pressed = { key, code: key in VIRTUAL_KEYS ? key : `Key${key.toUpperCase()}`, windowsVirtualKeyCode: VIRTUAL_KEYS[key] ?? key.toUpperCase().charCodeAt(0) };
-  const text = key === 'Enter' ? '\r' : key;
-  return [
-    cdp.send('Input.dispatchKeyEvent', commands || key === 'Escape' ? { type: 'rawKeyDown', ...pressed, commands } : { type: 'keyDown', ...pressed, text }),
-    cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...pressed }),
-  ];
-};
-const typeLetters = (cdp: CDPSession, letters: string): Promise<unknown>[] => [...letters].flatMap((letter) => pressKey(cdp, letter));
-
-const search = (page: Page) => promptSelector(page).getByRole('combobox', { name: 'Search prompts' });
-/** What the field holds: a <textarea>'s value, or an editor's text */
-const draft = (page: Page, platform: PlatformFixture | EditorFixture) => page.locator(PLATFORM_FIELD[platform]).evaluate((element) =>
-  (element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? '')).replace(/\u00a0/g, ' '));
 
 test.describe('Typing in the instant the Prompt selector shows', () => {
   for (const instant of INSTANTS) {
@@ -150,7 +94,7 @@ test.describe('Typing in the instant the Prompt selector shows', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.evaluate(() => navigator.clipboard.writeText('Summarize this'));
     for (const instant of INSTANTS) {
-      await typeSlashesThen(page, instant, () => pressKey(cdp, 'v', ['paste']));
+      await typeSlashesThen(page, instant, () => pressPaste(cdp));
       await expect(search(page), `as it ${instant}`).toHaveValue('Summarize this');
       expect(await draft(page, 'claude'), `as it ${instant}`).toBe('Hi ');
       await page.keyboard.press('Escape');
@@ -182,6 +126,29 @@ test.describe('A page that reacts as the Prompt selector opens', () => {
       await page.keyboard.type('summar');
       await expect(search(page)).toHaveValue('summar');
       await page.keyboard.press('Enter');
+      await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+      expect(await draft(page, 'claude')).toBe(`Hi ${prompt.content}`);
+      expect(await enterKeys(page)).toBe(0);
+    });
+  }
+
+  // The keys wait while the page is at it, and Chrome handles them before any timer: they went to the page's field,
+  // once in a hundred runs of the tests above (My-Prompt-Manager-wxe4)
+  for (const when of ['in a promise', 'in a task'] as const) {
+    test(`gives its field the focus ${when} as six letters and Enter wait: they are the selector's`, async ({ context, storage }) => {
+      const { page, cdp } = await openDraft(context, storage, 'claude');
+      await page.evaluate(([selector, moment]) => {
+        const focusField = (): void => {
+          document.querySelector<HTMLElement>(selector)?.focus();
+          (window as unknown as HeldWindow).__holdPage();
+        };
+        new MutationObserver((_records, observer) => {
+          if (!document.getElementById('mpm-prompt-selector')) { return; }
+          observer.disconnect();
+          if (moment === 'in a promise') { void Promise.resolve().then(focusField); } else { setTimeout(focusField, 0); }
+        }).observe(document.body, { childList: true });
+      }, [PLATFORM_FIELD.claude, when] as const);
+      await typeHeld(page, () => page.keyboard.type('//'), () => [...typeLetters(cdp, 'summar'), ...pressKey(cdp, 'Enter')]);
       await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
       expect(await draft(page, 'claude')).toBe(`Hi ${prompt.content}`);
       expect(await enterKeys(page)).toBe(0);
